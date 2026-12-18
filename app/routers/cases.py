@@ -1,0 +1,262 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import jwt
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from .. import analysis, arabic
+from .. import files as filesvc
+from ..config import settings
+from ..db import q, q1, rows, tx
+from ..security import audit, current_user, decrypt, has_perm, rate_limit, require
+from .common import check_and_count, own_case
+
+router = APIRouter(prefix="/api", tags=["القضايا والتحليل"], dependencies=[Depends(rate_limit)])
+
+
+class CaseIn(BaseModel):
+    description: str = Field(min_length=15, max_length=8000)
+    domain: str | None = None
+    title: str | None = Field(default=None, max_length=120)
+
+
+def _event(case_id: int, kind: str, note: str):
+    with tx() as c:
+        c.execute("INSERT INTO case_events(case_id, kind, note) VALUES (?,?,?)", (case_id, kind, note))
+
+
+@router.post("/cases")
+def create_case(body: CaseIn, user=Depends(require("case.own"))):
+    desc = arabic.mask_pii(body.description.strip())
+    detected = analysis.classify(desc)
+    if body.domain and not q1("SELECT 1 FROM domains WHERE code=? AND parent_id IS NULL", (body.domain,)):
+        raise HTTPException(400, "مجال غير معروف")
+    title = (body.title or desc[:60]).strip()
+    with tx() as c:
+        cur = c.execute("INSERT INTO cases(owner_id, org_id, title, description, chosen_domain, detected_domains) VALUES (?,?,?,?,?,?)",
+                        (user["id"], user.get("org_id"), title, desc, body.domain, json.dumps(detected, ensure_ascii=False)))
+    _event(cur.lastrowid, "created", "تم إنشاء القضية")
+    case = dict(q1("SELECT * FROM cases WHERE id=?", (cur.lastrowid,)))
+    return {"case": _case_out(case), "detected_domains": detected, "next_question": analysis.next_question(case),
+            "pii_masked": desc != body.description.strip()}
+
+
+def _case_out(c: dict) -> dict:
+    c = dict(c)
+    c["detected_domains"] = json.loads(c["detected_domains"] or "[]")
+    return c
+
+
+@router.get("/cases")
+def list_cases(user=Depends(require("case.own"))):
+    return [_case_out(c) for c in rows(q("SELECT * FROM cases WHERE owner_id=? ORDER BY updated_at DESC", (user["id"],)))]
+
+
+@router.get("/cases/{case_id}")
+def get_case(case_id: int, user=Depends(current_user)):
+    c = own_case(case_id, user)
+    out = _case_out(c)
+    out["answers"] = rows(q("SELECT id, question_key, question, answer, created_at FROM case_answers WHERE case_id=? ORDER BY id", (case_id,)))
+    out["files"] = rows(q("SELECT id, filename, mime, size_bytes, extraction_method, user_confirmed_text, external_processing_consent, retention_until, created_at FROM user_files WHERE case_id=? AND owner_id=?", (case_id, user["id"])))
+    out["analyses"] = rows(q("SELECT id, assessment, created_at, lawyer_notes FROM analyses WHERE case_id=? ORDER BY id DESC", (case_id,)))
+    out["events"] = rows(q("SELECT kind, note, created_at FROM case_events WHERE case_id=? ORDER BY id", (case_id,)))
+    out["next_question"] = analysis.next_question(c)
+    return out
+
+
+class AnswerIn(BaseModel):
+    key: str = Field(max_length=40)
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/cases/{case_id}/answers")
+def answer(case_id: int, body: AnswerIn, user=Depends(current_user)):
+    c = own_case(case_id, user)
+    nq = analysis.next_question(c)
+    if not nq or nq["key"] != body.key:
+        raise HTTPException(409, "هذا السؤال لم يعد مطلوباً؛ حدّث الصفحة")
+    with tx() as cx:
+        cx.execute("INSERT INTO case_answers(case_id, question_key, question, answer) VALUES (?,?,?,?)",
+                   (case_id, body.key, nq["question"], arabic.mask_pii(body.answer.strip())))
+        cx.execute("UPDATE cases SET updated_at=datetime('now') WHERE id=?", (case_id,))
+    return {"next_question": analysis.next_question(c)}
+
+
+@router.post("/cases/{case_id}/skip-questions")
+def skip_questions(case_id: int, user=Depends(current_user)):
+    c = own_case(case_id, user)
+    while (nq := analysis.next_question(c)):
+        with tx() as cx:
+            cx.execute("INSERT INTO case_answers(case_id, question_key, question, answer) VALUES (?,?,?,?)", (case_id, nq["key"], nq["question"], "لا أعرف"))
+    return {"ok": True}
+
+
+@router.post("/cases/{case_id}/files")
+async def upload(case_id: int, file: UploadFile = File(...), external_consent: bool = Form(False), user=Depends(require("file.upload"))):
+    own_case(case_id, user)
+    plan = q1("SELECT max_uploads FROM plans WHERE code=?", (user["plan_code"],))
+    used = q1("SELECT COUNT(*) n FROM user_files WHERE owner_id=?", (user["id"],))["n"]
+    if plan and plan["max_uploads"] is not None and used >= plan["max_uploads"]:
+        raise HTTPException(402, "بلغت حد رفع المستندات في باقتك. الباقة المجانية لا تشمل رفع المستندات.")
+    data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+    try:
+        info = filesvc.store(user["id"], file.filename or "file", data, external_consent)
+    except filesvc.UploadError as e:
+        raise HTTPException(400, str(e))
+    text = info.pop("text")
+    with tx() as c:
+        cols = ["owner_id", "case_id"] + list(info)
+        cur = c.execute(f"INSERT INTO user_files({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", [user["id"], case_id] + list(info.values()))
+    _event(case_id, "file", f"رفع مستند: {info['filename']}")
+    audit(user["id"], "file.upload", f"file:{cur.lastrowid}")
+    return {"id": cur.lastrowid, "filename": info["filename"], "extraction_method": info["extraction_method"], "extracted_text": text,
+            "needs_confirmation": True,
+            "message": ("تعذر استخراج النص تلقائياً (يتطلب OCR غير مفعّل حالياً). يمكنك كتابة النص المهم يدوياً وتأكيده."
+                        if info["extraction_method"] == "ocr-required" else "راجع النص المستخرج وأكّده قبل استخدامه في التحليل.")}
+
+
+def _own_file(file_id: int, user: dict):
+    f = q1("SELECT * FROM user_files WHERE id=? AND owner_id=?", (file_id, user["id"]))
+    if not f:
+        raise HTTPException(404, "الملف غير موجود")
+    return f
+
+
+class ConfirmIn(BaseModel):
+    text: str | None = Field(default=None, max_length=100000)
+
+
+@router.get("/files/{file_id}")
+def get_file(file_id: int, user=Depends(current_user)):
+    f = _own_file(file_id, user)
+    audit(user["id"], "file.read", f"file:{file_id}")
+    return {"id": f["id"], "filename": f["filename"], "extraction_method": f["extraction_method"],
+            "user_confirmed_text": f["user_confirmed_text"], "text": decrypt(f["extracted_text_enc"]).decode() if f["extracted_text_enc"] else ""}
+
+
+@router.post("/files/{file_id}/confirm")
+def confirm_file(file_id: int, body: ConfirmIn, user=Depends(current_user)):
+    from ..security import encrypt
+    _own_file(file_id, user)
+    with tx() as c:
+        if body.text is not None:
+            c.execute("UPDATE user_files SET extracted_text_enc=?, user_confirmed_text=1 WHERE id=?", (encrypt(arabic.mask_pii(body.text).encode()), file_id))
+        else:
+            c.execute("UPDATE user_files SET user_confirmed_text=1 WHERE id=?", (file_id,))
+    return {"ok": True}
+
+
+@router.get("/files/{file_id}/flags")
+def file_flags(file_id: int, user=Depends(current_user)):
+    f = _own_file(file_id, user)
+    text = decrypt(f["extracted_text_enc"]).decode() if f["extracted_text_enc"] else ""
+    return {"flags": filesvc.flag_clauses(text, user.get("org_id")), "confirmed": bool(f["user_confirmed_text"])}
+
+
+@router.delete("/files/{file_id}")
+def delete_file(file_id: int, user=Depends(current_user)):
+    f = _own_file(file_id, user)
+    filesvc.delete_blob(f["storage_key"])
+    with tx() as c:
+        c.execute("DELETE FROM user_files WHERE id=?", (file_id,))
+    audit(user["id"], "file.delete", f"file:{file_id}")
+    return {"ok": True}
+
+
+@router.post("/cases/{case_id}/analyze")
+def analyze(case_id: int, user=Depends(current_user)):
+    c = own_case(case_id, user)
+    check_and_count(user, "analyses")
+    result = analysis.run_analysis(c, user)
+    with tx() as cx:
+        cur = cx.execute("INSERT INTO analyses(case_id, owner_id, result_json, assessment) VALUES (?,?,?,?)",
+                         (case_id, user["id"], json.dumps(result, ensure_ascii=False), result["assessment"]["code"]))
+        cx.execute("UPDATE cases SET status='analyzed', updated_at=datetime('now') WHERE id=?", (case_id,))
+    _event(case_id, "analysis", "تم إجراء تحليل: " + result["assessment"]["text"])
+    result["analysis_id"] = cur.lastrowid
+    return result
+
+
+def _own_analysis(aid: int, user: dict) -> dict:
+    a = q1("SELECT a.*, c.title, c.description FROM analyses a JOIN cases c ON c.id=a.case_id WHERE a.id=? AND a.owner_id=?", (aid, user["id"]))
+    if not a:
+        raise HTTPException(404, "التحليل غير موجود")
+    return dict(a)
+
+
+@router.get("/analyses/{aid}")
+def get_analysis(aid: int, user=Depends(current_user)):
+    a = _own_analysis(aid, user)
+    return {"id": a["id"], "case_id": a["case_id"], "title": a["title"], "description": a["description"], "created_at": a["created_at"],
+            "lawyer_notes": a["lawyer_notes"], "lawyer_approved": bool(a["lawyer_approved_by"]), "result": json.loads(a["result_json"])}
+
+
+@router.get("/reports")
+def reports(user=Depends(current_user)):
+    return rows(q("SELECT a.id, a.case_id, a.assessment, a.created_at, c.title FROM analyses a JOIN cases c ON c.id=a.case_id WHERE a.owner_id=? ORDER BY a.id DESC", (user["id"],)))
+
+
+class NotesIn(BaseModel):
+    notes: str = Field(max_length=10000)
+    approve: bool = False
+
+
+@router.post("/analyses/{aid}/notes")
+def lawyer_notes(aid: int, body: NotesIn, user=Depends(require("analysis.annotate"))):
+    _own_analysis(aid, user)
+    with tx() as c:
+        c.execute("UPDATE analyses SET lawyer_notes=?, lawyer_approved_by=? WHERE id=?", (body.notes, user["id"] if body.approve else None, aid))
+    return {"ok": True}
+
+
+class CitationReportIn(BaseModel):
+    article_id: int
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+@router.post("/analyses/{aid}/citation-reports")
+def report_citation(aid: int, body: CitationReportIn, user=Depends(current_user)):
+    _own_analysis(aid, user)
+    with tx() as c:
+        c.execute("INSERT INTO citation_reports(analysis_id, article_id, reporter_id, reason) VALUES (?,?,?,?)", (aid, body.article_id, user["id"], body.reason))
+    return {"ok": True, "message": "شكراً، سيراجع فريق المحتوى الاستشهاد."}
+
+
+@router.post("/analyses/{aid}/share")
+def share(aid: int, user=Depends(current_user)):
+    """رابط مشاركة آمن للقراءة فقط وينتهي بعد 7 أيام."""
+    _own_analysis(aid, user)
+    tok = jwt.encode({"aid": aid, "typ": "share", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, settings.jwt_secret, algorithm="HS256")
+    audit(user["id"], "analysis.share", f"analysis:{aid}")
+    return {"token": tok, "expires_in_days": 7}
+
+
+@router.get("/shared/{token}")
+def shared(token: str):
+    try:
+        data = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+        assert data.get("typ") == "share"
+    except Exception:
+        raise HTTPException(404, "الرابط غير صالح أو منتهي")
+    a = q1("SELECT a.result_json, a.created_at, c.title FROM analyses a JOIN cases c ON c.id=a.case_id WHERE a.id=?", (data["aid"],))
+    if not a:
+        raise HTTPException(404, "غير موجود")
+    res = json.loads(a["result_json"])
+    res.pop("facts", None)  # لا نعرض وقائع المستخدم التفصيلية في الرابط المشترك
+    return {"title": a["title"], "created_at": a["created_at"], "result": res, "shared": True}
+
+
+@router.delete("/cases/{case_id}")
+def delete_case(case_id: int, user=Depends(current_user)):
+    own_case(case_id, user)
+    for f in q("SELECT storage_key FROM user_files WHERE case_id=? AND owner_id=?", (case_id, user["id"])):
+        filesvc.delete_blob(f["storage_key"])
+    with tx() as c:
+        c.execute("DELETE FROM citation_reports WHERE analysis_id IN (SELECT id FROM analyses WHERE case_id=?)", (case_id,))
+        c.execute("DELETE FROM user_files WHERE case_id=?", (case_id,))
+        c.execute("DELETE FROM analyses WHERE case_id=?", (case_id,))
+        c.execute("DELETE FROM case_answers WHERE case_id=?", (case_id,))
+        c.execute("DELETE FROM case_events WHERE case_id=?", (case_id,))
+        c.execute("DELETE FROM cases WHERE id=?", (case_id,))
+    return {"ok": True}

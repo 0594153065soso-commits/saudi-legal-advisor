@@ -1,0 +1,71 @@
+"""نقطة تشغيل الخادم. التوثيق التفاعلي للـ API متاح على /api/docs"""
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import db, seed
+from .config import settings
+from .routers import admin, auth, cases, public
+
+STATIC = Path(__file__).resolve().parent.parent / "static"
+log = logging.getLogger("sla")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.migrate()
+    seed.seed()
+    yield
+
+
+app = FastAPI(title="المستشار القانوني الذكي السعودي — API", version="0.1.0", lifespan=lifespan,
+              docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Permissions-Policy"] = "microphone=(self), camera=()"
+    if not request.url.path.startswith("/api/docs"):
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
+    if request.url.path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.exception_handler(Exception)
+async def unhandled(request: Request, exc: Exception):
+    # لا نسجل محتوى الطلب (قد يحتوي بيانات قضية حساسة)
+    log.exception("خطأ غير متوقع في %s", request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "حدث خطأ غير متوقع. حاول مرة أخرى، وإن تكرر تواصل مع الدعم."})
+
+
+app.include_router(auth.router)
+app.include_router(public.router)
+app.include_router(cases.router)
+app.include_router(admin.router)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "env": settings.env, "llm_provider": settings.llm_provider if settings.anthropic_api_key or settings.llm_provider == "extractive" else "extractive"}
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def spa(path: str):
+    if path.startswith("api/"):
+        return JSONResponse(status_code=404, content={"detail": "غير موجود"})
+    return FileResponse(STATIC / "index.html")

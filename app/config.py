@@ -1,0 +1,44 @@
+"""الإعدادات من متغيرات البيئة فقط. لا أسرار داخل الكود."""
+import os
+import secrets
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _env(name: str, default: str | None = None) -> str | None:
+    return os.environ.get(name, default)
+
+
+@dataclass
+class Settings:
+    env: str = field(default_factory=lambda: _env("APP_ENV", "development"))
+    db_path: str = field(default_factory=lambda: _env("DATABASE_PATH", str(BASE_DIR / "data" / "app.db")))
+    storage_dir: str = field(default_factory=lambda: _env("STORAGE_DIR", str(BASE_DIR / "data" / "files")))
+    jwt_secret: str = field(default_factory=lambda: _env("JWT_SECRET") or "")
+    file_encryption_key: str = field(default_factory=lambda: _env("FILE_ENCRYPTION_KEY") or "")
+    llm_provider: str = field(default_factory=lambda: _env("LLM_PROVIDER", "extractive"))  # extractive | anthropic
+    anthropic_api_key: str | None = field(default_factory=lambda: _env("ANTHROPIC_API_KEY"))
+    anthropic_model: str = field(default_factory=lambda: _env("ANTHROPIC_MODEL", "claude-sonnet-5-5"))
+    max_upload_mb: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_MB", "10")))
+    file_retention_days: int = field(default_factory=lambda: int(_env("FILE_RETENTION_DAYS", "90")))
+    rate_limit_per_minute: int = field(default_factory=lambda: int(_env("RATE_LIMIT_PER_MINUTE", "60")))
+    seed_demo_data: bool = field(default_factory=lambda: _env("SEED_DEMO_DATA", "true").lower() == "true")
+    admin_email: str | None = field(default_factory=lambda: _env("ADMIN_EMAIL"))
+    admin_password: str | None = field(default_factory=lambda: _env("ADMIN_PASSWORD"))
+    min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
+
+    def __post_init__(self):
+        if self.env == "production":
+            if len(self.jwt_secret) < 32 or not self.file_encryption_key:
+                raise RuntimeError("JWT_SECRET (32+ حرفاً) و FILE_ENCRYPTION_KEY مطلوبة في بيئة الإنتاج")
+        if not self.jwt_secret:
+            # مفتاح مؤقت لكل تشغيل في التطوير فقط
+            self.jwt_secret = secrets.token_urlsafe(48)
+        if not self.file_encryption_key:
+            from cryptography.fernet import Fernet
+            self.file_encryption_key = Fernet.generate_key().decode()
+
+
+settings = Settings()

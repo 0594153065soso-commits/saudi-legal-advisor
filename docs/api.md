@@ -1,0 +1,74 @@
+# توثيق API
+
+التوثيق التفاعلي الكامل (المخططات والأمثلة) متاح أثناء التشغيل على `/api/docs`، والمواصفة على `/api/openapi.json`.
+
+المصادقة: `Authorization: Bearer <token>` من `/api/auth/login` أو `/api/auth/register`. الأخطاء تعاد بصيغة `{"detail": "رسالة عربية"}`.
+
+| الطريقة | المسار | المجموعة |
+|---|---|---|
+| POST | `/api/auth/register` | الحساب |
+| POST | `/api/auth/login` | الحساب |
+| GET | `/api/me` | الحساب |
+| DELETE | `/api/me` | الحساب |
+| PUT | `/api/me/interests` | الحساب |
+| GET | `/api/me/export` | الحساب |
+| GET | `/api/meta` | المكتبة والمحتوى العام |
+| GET | `/api/domains` | المكتبة والمحتوى العام |
+| GET | `/api/glossary` | المكتبة والمحتوى العام |
+| GET | `/api/authorities` | المكتبة والمحتوى العام |
+| GET | `/api/plans` | المكتبة والمحتوى العام |
+| GET | `/api/sources` | المكتبة والمحتوى العام |
+| GET | `/api/library/search` | المكتبة والمحتوى العام |
+| GET | `/api/library/documents` | المكتبة والمحتوى العام |
+| GET | `/api/library/documents/{doc_id}` | المكتبة والمحتوى العام |
+| GET | `/api/library/documents/{doc_id}/diff` | المكتبة والمحتوى العام |
+| GET | `/api/library/articles/{article_id}` | المكتبة والمحتوى العام |
+| GET | `/api/judgments` | المكتبة والمحتوى العام |
+| GET | `/api/judgments/{jid}` | المكتبة والمحتوى العام |
+| POST | `/api/compare/texts` | المكتبة والمحتوى العام |
+| POST | `/api/compare/judgments` | المكتبة والمحتوى العام |
+| GET | `/api/alerts` | المكتبة والمحتوى العام |
+| GET | `/api/cases` | القضايا والتحليل |
+| POST | `/api/cases` | القضايا والتحليل |
+| GET | `/api/cases/{case_id}` | القضايا والتحليل |
+| DELETE | `/api/cases/{case_id}` | القضايا والتحليل |
+| POST | `/api/cases/{case_id}/answers` | القضايا والتحليل |
+| POST | `/api/cases/{case_id}/skip-questions` | القضايا والتحليل |
+| POST | `/api/cases/{case_id}/files` | القضايا والتحليل |
+| GET | `/api/files/{file_id}` | القضايا والتحليل |
+| DELETE | `/api/files/{file_id}` | القضايا والتحليل |
+| POST | `/api/files/{file_id}/confirm` | القضايا والتحليل |
+| GET | `/api/files/{file_id}/flags` | القضايا والتحليل |
+| POST | `/api/cases/{case_id}/analyze` | القضايا والتحليل |
+| GET | `/api/analyses/{aid}` | القضايا والتحليل |
+| GET | `/api/reports` | القضايا والتحليل |
+| POST | `/api/analyses/{aid}/notes` | القضايا والتحليل |
+| POST | `/api/analyses/{aid}/citation-reports` | القضايا والتحليل |
+| POST | `/api/analyses/{aid}/share` | القضايا والتحليل |
+| GET | `/api/shared/{token}` | القضايا والتحليل |
+| GET | `/api/admin/sources` | الإدارة |
+| POST | `/api/admin/sources` | الإدارة |
+| PATCH | `/api/admin/sources/{sid}` | الإدارة |
+| POST | `/api/admin/sources/{sid}/check` | الإدارة |
+| POST | `/api/admin/documents` | الإدارة |
+| GET | `/api/admin/documents` | الإدارة |
+| POST | `/api/admin/documents/upload` | الإدارة |
+| POST | `/api/admin/documents/{doc_id}/versions` | الإدارة |
+| POST | `/api/admin/versions/{vid}/review` | الإدارة |
+| GET | `/api/admin/review-queue` | الإدارة |
+| PATCH | `/api/admin/documents/{doc_id}` | الإدارة |
+| POST | `/api/admin/documents/{doc_id}/links` | الإدارة |
+| GET | `/api/admin/judgments` | الإدارة |
+| POST | `/api/admin/judgments` | الإدارة |
+| POST | `/api/admin/judgments/{jid}/review` | الإدارة |
+| GET | `/api/admin/citation-reports` | الإدارة |
+| POST | `/api/admin/citation-reports/{rid}` | الإدارة |
+| GET | `/api/admin/answer-audit` | الإدارة |
+| GET | `/api/admin/audit-log` | الإدارة |
+| GET | `/api/admin/stats` | الإدارة |
+| GET | `/api/admin/users` | الإدارة |
+| PATCH | `/api/admin/users/{uid}` | الإدارة |
+| POST | `/api/admin/organizations` | الإدارة |
+| PATCH | `/api/admin/plans/{code}` | الإدارة |
+| POST | `/api/admin/domains` | الإدارة |
+| GET | `/api/health` |  |

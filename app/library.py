@@ -1,0 +1,331 @@
+"""مكتبة الوثائق: الاستيراد، الإصدارات، المراجعة، الفهرسة، البحث النصي والدلالي."""
+import difflib
+import hashlib
+import json
+import math
+import uuid
+from collections import Counter
+from datetime import datetime, timezone
+
+from . import arabic
+from .db import q, q1, rows, tx
+
+DOC_TYPES = {
+    "law": "نظام", "exec_reg": "لائحة تنفيذية", "org_reg": "لائحة تنظيمية", "decision": "قرار",
+    "royal_decree": "مرسوم ملكي", "royal_order": "أمر سامٍ", "circular": "تعميم", "rule": "قاعدة أو ضابط",
+    "guide": "دليل إرشادي", "form": "نموذج رسمي", "judgment": "حكم قضائي منشور", "principle": "مبدأ قضائي",
+    "code": "مدونة قضائية", "draft": "مشروع نظام أو لائحة", "treaty": "اتفاقية أو معاهدة", "faq": "سؤال وجواب رسمي",
+}
+
+LEGAL_STATUS = {
+    "in_force": "نافذة", "amended": "معدلة", "repealed": "ملغاة", "draft": "مشروع (غير نافذ)",
+    "expired": "منتهية", "unverified": "الحالة تحتاج إلى تحقق",
+}
+
+REVIEW_STATUS = {"pending": "قيد المراجعة", "approved": "معتمدة", "rejected": "مرفوضة", "superseded": "إصدار سابق"}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# ------------------------------------------------------------------ الاستيراد والإصدارات
+def create_document(meta: dict, full_text: str, submitted_by: int | None) -> dict:
+    """ينشئ وثيقة جديدة بإصدار أول «قيد المراجعة». لا تستخدم في الإجابات حتى الاعتماد."""
+    if meta.get("legal_status") == "in_force" and not (meta.get("status_evidence") or "").strip():
+        meta["legal_status"] = "unverified"  # لا نضع «نافذة» بلا سند
+    if meta.get("doc_type") == "draft":
+        meta["legal_status"] = "draft"
+    fields = ["title", "doc_type", "issuer", "doc_number", "source_id", "country", "jurisdiction", "domain_code",
+              "issued_at", "published_at", "effective_at", "amended_at", "legal_status", "status_evidence",
+              "official_url", "file_url", "keywords", "usage_rights", "is_demo", "org_id"]
+    vals = {k: meta.get(k) for k in fields if meta.get(k) is not None}
+    vals["uid"] = "DOC-" + uuid.uuid4().hex[:12].upper()
+    with tx() as c:
+        cols = ",".join(vals)
+        cur = c.execute(f"INSERT INTO documents({cols}) VALUES ({','.join('?' * len(vals))})", list(vals.values()))
+        doc_id = cur.lastrowid
+    vid = add_version(doc_id, full_text, submitted_by, "الإصدار الأول")
+    return {"document_id": doc_id, "version_id": vid, "uid": vals["uid"]}
+
+
+def add_version(doc_id: int, full_text: str, submitted_by: int | None, change_summary: str = "") -> int | None:
+    """يضيف إصداراً جديداً إن تغيرت البصمة الرقمية. الإصدار السابق لا يُستبدل بصمت."""
+    full_text = full_text.replace("\r\n", "\n").strip()
+    h = sha256(full_text)
+    last = q1("SELECT id, version_no, sha256 FROM document_versions WHERE document_id=? ORDER BY version_no DESC LIMIT 1", (doc_id,))
+    if last and last["sha256"] == h:
+        return None
+    vno = (last["version_no"] + 1) if last else 1
+    with tx() as c:
+        cur = c.execute(
+            "INSERT INTO document_versions(document_id, version_no, full_text, sha256, submitted_by, change_summary) VALUES (?,?,?,?,?,?)",
+            (doc_id, vno, full_text, h, submitted_by, change_summary),
+        )
+        vid = cur.lastrowid
+        for pos, a in enumerate(arabic.split_articles(full_text)):
+            norm = arabic.normalize(a["text"])
+            stemmed = " ".join(arabic.tokens(a["text"]))
+            ac = c.execute(
+                "INSERT INTO articles(version_id, document_id, article_no, label, text, norm_text, position) VALUES (?,?,?,?,?,?,?)",
+                (vid, doc_id, a["article_no"], a["label"], a["text"], norm + " " + stemmed, pos),
+            )
+            c.execute("INSERT INTO articles_fts(rowid, norm_text) VALUES (?,?)", (ac.lastrowid, norm + " " + stemmed))
+    _INDEX.invalidate()
+    return vid
+
+
+def review_version(version_id: int, reviewer_id: int, approve: bool, notes: str = "") -> dict:
+    v = q1("SELECT * FROM document_versions WHERE id=?", (version_id,))
+    if not v:
+        raise ValueError("الإصدار غير موجود")
+    if v["review_status"] != "pending":
+        raise ValueError("هذا الإصدار تمت مراجعته سابقاً")
+    if v["submitted_by"] and v["submitted_by"] == reviewer_id:
+        raise PermissionError("لا يجوز اعتماد إصدار قدّمته بنفسك (مبدأ الفصل بين المهام)")
+    with tx() as c:
+        if approve:
+            c.execute("UPDATE document_versions SET review_status='superseded' WHERE document_id=? AND review_status='approved'", (v["document_id"],))
+            c.execute("UPDATE document_versions SET review_status='approved', reviewed_by=?, reviewed_at=?, review_notes=? WHERE id=?",
+                      (reviewer_id, now_iso(), notes, version_id))
+            c.execute("UPDATE documents SET current_version_id=?, last_verified_at=? WHERE id=?", (version_id, now_iso(), v["document_id"]))
+        else:
+            c.execute("UPDATE document_versions SET review_status='rejected', reviewed_by=?, reviewed_at=?, review_notes=? WHERE id=?",
+                      (reviewer_id, now_iso(), notes, version_id))
+    if approve and v["version_no"] > 1:
+        d = q1("SELECT title, domain_code FROM documents WHERE id=?", (v["document_id"],))
+        with tx() as c:
+            c.execute("INSERT INTO alerts(domain_code, document_id, title, body) VALUES (?,?,?,?)",
+                      (d["domain_code"], v["document_id"], f"تحديث: {d['title']}",
+                       f"اعتُمد الإصدار {v['version_no']} من الوثيقة. {v['change_summary'] or ''}".strip()))
+    _INDEX.invalidate()
+    return {"version_id": version_id, "approved": approve}
+
+
+def diff_versions(old_vid: int, new_vid: int) -> dict:
+    a = q1("SELECT full_text, version_no FROM document_versions WHERE id=?", (old_vid,))
+    b = q1("SELECT full_text, version_no FROM document_versions WHERE id=?", (new_vid,))
+    if not a or not b:
+        raise ValueError("إصدار غير موجود")
+    ops = []
+    sm = difflib.SequenceMatcher(None, a["full_text"].split("\n"), b["full_text"].split("\n"))
+    al, bl = a["full_text"].split("\n"), b["full_text"].split("\n")
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            ops.append({"op": "equal", "text": "\n".join(al[i1:i2])})
+        else:
+            if i2 > i1:
+                ops.append({"op": "removed", "text": "\n".join(al[i1:i2])})
+            if j2 > j1:
+                ops.append({"op": "added", "text": "\n".join(bl[j1:j2])})
+    return {"old_version": a["version_no"], "new_version": b["version_no"], "ops": ops}
+
+
+def diff_texts(a: str, b: str) -> list[dict]:
+    ops = []
+    al, bl = a.split("\n"), b.split("\n")
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, al, bl).get_opcodes():
+        if tag == "equal":
+            ops.append({"op": "equal", "text": "\n".join(al[i1:i2])})
+        else:
+            if i2 > i1:
+                ops.append({"op": "removed", "text": "\n".join(al[i1:i2])})
+            if j2 > j1:
+                ops.append({"op": "added", "text": "\n".join(bl[j1:j2])})
+    return ops
+
+
+# ------------------------------------------------------------------ البحث
+class SemanticIndex:
+    """بحث دلالي خفيف (متجهات n-gram حرفية مع TF-IDF). قابل للاستبدال بمزود تضمين ومتجهات خارجي."""
+
+    def __init__(self):
+        self._vecs: dict[int, dict[str, float]] | None = None
+        self._idf: dict[str, float] = {}
+
+    def invalidate(self):
+        self._vecs = None
+
+    @staticmethod
+    def _grams(text: str) -> Counter:
+        toks = arabic.tokens(text, expand=False)
+        c: Counter = Counter()
+        for t in toks:
+            c["w:" + t] += 2
+            p = f"#{t}#"
+            for i in range(len(p) - 2):
+                c[p[i:i + 3]] += 1
+        return c
+
+    def _build(self):
+        rs = q("""SELECT a.id, a.text FROM articles a JOIN documents d ON d.id=a.document_id
+                  WHERE a.version_id = d.current_version_id""")
+        grams = {r["id"]: self._grams(r["text"]) for r in rs}
+        df: Counter = Counter()
+        for g in grams.values():
+            df.update(g.keys())
+        n = max(len(grams), 1)
+        self._idf = {k: math.log((n + 1) / (v + 0.5)) for k, v in df.items()}
+        self._vecs = {i: self._weigh(g) for i, g in grams.items()}
+
+    def _weigh(self, g: Counter) -> dict[str, float]:
+        v = {k: (1 + math.log(c)) * self._idf.get(k, 0.0) for k, c in g.items()}
+        norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        return {k: x / norm for k, x in v.items()}
+
+    def query(self, text: str, candidate_ids: set[int] | None = None) -> dict[int, float]:
+        if self._vecs is None:
+            self._build()
+        qv = self._weigh(self._grams(text))
+        out = {}
+        for aid, v in self._vecs.items():
+            if candidate_ids is not None and aid not in candidate_ids:
+                continue
+            s = sum(w * v.get(k, 0.0) for k, w in qv.items())
+            if s > 0:
+                out[aid] = s
+        return out
+
+
+_INDEX = SemanticIndex()
+
+
+def _eligible_filter(include_unapproved: bool, org_id: int | None, include_drafts: bool) -> tuple[str, list]:
+    where = ["d.is_enabled=1", "d.country='SA'"]
+    params: list = []
+    if not include_unapproved:
+        where.append("v.review_status='approved' AND a.version_id=d.current_version_id")
+    else:
+        where.append("a.version_id = (SELECT MAX(id) FROM document_versions WHERE document_id=d.id)")
+    if not include_drafts:
+        where.append("d.legal_status NOT IN ('draft','repealed','expired')")
+    if org_id:
+        where.append("(d.org_id IS NULL OR d.org_id=?)")
+        params.append(org_id)
+    else:
+        where.append("d.org_id IS NULL")
+    return " AND ".join(where), params
+
+
+def search_articles(query: str, *, limit: int = 8, domain: str | None = None, doc_type: str | None = None,
+                    status: str | None = None, org_id: int | None = None, include_unapproved: bool = False,
+                    include_drafts: bool = False, domains_boost: list[str] | None = None,
+                    domains_only: list[str] | None = None) -> list[dict]:
+    """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ."""
+    toks = list(dict.fromkeys(arabic.tokens(query, expand=True)))
+    if not toks:
+        return []
+    where, params = _eligible_filter(include_unapproved, org_id, include_drafts)
+    if domain:
+        where += " AND d.domain_code=?"
+        params.append(domain)
+    if domains_only:
+        where += f" AND (d.domain_code IS NULL OR d.domain_code IN ({','.join('?' * len(domains_only))}))"
+        params.extend(domains_only)
+    if doc_type:
+        where += " AND d.doc_type=?"
+        params.append(doc_type)
+    if status:
+        where += " AND d.legal_status=?"
+        params.append(status)
+    base = f"""SELECT a.id, a.document_id, a.version_id, a.article_no, a.label, a.text, d.title, d.issuer, d.doc_type,
+                     d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, v.version_no,
+                     v.review_status
+              FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
+              WHERE {where}"""
+    eligible = {r["id"]: dict(r) for r in q(base, params)}
+    if not eligible:
+        return []
+    fts_q = " OR ".join('"' + t.replace('"', "") + '"*' for t in toks[:30])
+    bm = {}
+    try:
+        for r in q("SELECT rowid, bm25(articles_fts) AS s FROM articles_fts WHERE articles_fts MATCH ?", (fts_q,)):
+            if r["rowid"] in eligible:
+                bm[r["rowid"]] = -r["s"]
+    except Exception:
+        bm = {}
+    sem = _INDEX.query(" ".join(toks) + " " + query, set(eligible) if include_unapproved is False else None)
+    sem = {k: v for k, v in sem.items() if k in eligible}
+    max_bm = max(bm.values(), default=0) or 1.0
+    scored = []
+    for aid in set(bm) | set(sem):
+        s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0)
+        r = eligible[aid]
+        # تكافؤ ما يُستخدم: لا نمنح الأحدث مرتبة أعلى تلقائياً؛ نعطي وزناً خفيفاً لحالة النفاذ المؤكدة والمجال
+        if r["legal_status"] == "in_force":
+            s *= 1.1
+        if domains_boost and r["domain_code"] in domains_boost:
+            s *= 1.25
+        # تغطية الكلمات
+        cover = sum(1 for t in toks if t in arabic.normalize(r["text"]) or t in " ".join(arabic.tokens(r["text"])))
+        s *= 0.7 + 0.3 * min(cover / max(len(toks), 1) * 3, 1)
+        if r["article_no"] == 0 and r["label"] == "الديباجة":
+            s *= 0.5
+        scored.append((s, aid))
+    scored.sort(reverse=True)
+    out = []
+    for s, aid in scored[:limit]:
+        r = dict(eligible[aid])
+        r["score"] = round(s, 4)
+        out.append(r)
+    return out
+
+
+def neighbours(article: dict) -> list[dict]:
+    """المواد المجاورة لتوفير السياق."""
+    return rows(q("SELECT id, article_no, label, text FROM articles WHERE version_id=? AND position IN (SELECT position-1 FROM articles WHERE id=? UNION SELECT position+1 FROM articles WHERE id=?)",
+                  (article["version_id"], article["id"], article["id"])))
+
+
+def search_judgments(query: str, limit: int = 5, domain: str | None = None, include_unapproved: bool = False) -> list[dict]:
+    toks = set(arabic.tokens(query, expand=True))
+    if not toks:
+        return []
+    sql = "SELECT * FROM judgments WHERE country='SA'"
+    params: list = []
+    if not include_unapproved:
+        sql += " AND review_status='approved'"
+    if domain:
+        sql += " AND domain_code=?"
+        params.append(domain)
+    out = []
+    for r in q(sql, params):
+        jt = set(r["norm_text"].split())
+        common = toks & jt
+        if not common:
+            continue
+        score = len(common) / math.sqrt(len(toks) * max(len(jt), 1))
+        d = dict(r)
+        d["score"] = round(score, 4)
+        d["matched_terms"] = sorted(common)
+        out.append(d)
+    out.sort(key=lambda x: -x["score"])
+    return out[:limit]
+
+
+def judgment_norm(j: dict) -> str:
+    return " ".join(arabic.tokens(" ".join(str(j.get(k) or "") for k in ("dispute_type", "facts", "claims", "legal_issues", "principle", "ruling"))))
+
+
+def document_detail(doc_id: int, version_id: int | None = None) -> dict | None:
+    d = q1("SELECT d.*, s.name_ar AS source_name FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.id=?", (doc_id,))
+    if not d:
+        return None
+    d = dict(d)
+    vid = version_id or d["current_version_id"]
+    d["versions"] = rows(q("SELECT id, version_no, sha256, review_status, change_summary, created_at, reviewed_at FROM document_versions WHERE document_id=? ORDER BY version_no DESC", (doc_id,)))
+    d["articles"] = rows(q("SELECT id, article_no, label, text FROM articles WHERE version_id=? ORDER BY position", (vid,))) if vid else []
+    d["shown_version_id"] = vid
+    d["links"] = rows(q("""SELECT l.relation, d2.id, d2.title FROM document_links l JOIN documents d2 ON d2.id=l.to_document_id WHERE l.from_document_id=?
+                          UNION SELECT l.relation, d2.id, d2.title FROM document_links l JOIN documents d2 ON d2.id=l.from_document_id WHERE l.to_document_id=?""", (doc_id, doc_id)))
+    d["doc_type_ar"] = DOC_TYPES.get(d["doc_type"], d["doc_type"])
+    d["legal_status_ar"] = LEGAL_STATUS.get(d["legal_status"], d["legal_status"])
+    return d
+
+
+def to_json(x) -> str:
+    return json.dumps(x, ensure_ascii=False)

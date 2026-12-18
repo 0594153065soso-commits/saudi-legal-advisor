@@ -1,0 +1,141 @@
+"""المصادقة والأدوار والصلاحيات وتحديد معدل الطلبات والتشفير."""
+import base64
+import hashlib
+import hmac
+import os
+import time
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+
+import jwt
+from cryptography.fernet import Fernet
+from fastapi import Depends, HTTPException, Request
+
+from .config import settings
+from .db import q1, tx
+
+ROLES = ["individual", "pro", "lawyer", "company", "content_manager", "reviewer", "admin"]
+
+ROLE_LABELS = {
+    "visitor": "زائر", "individual": "مستخدم فرد", "pro": "مشترك احترافي", "lawyer": "محامٍ / مستشار",
+    "company": "شركة", "content_manager": "مدير محتوى قانوني", "reviewer": "مراجع قانوني", "admin": "مدير النظام",
+}
+
+# مبدأ أقل صلاحية: كل دور يحصل على ما يحتاجه فقط
+PERMISSIONS: dict[str, set[str]] = {
+    "visitor": {"library.read"},
+    "individual": {"library.read", "case.own", "report.own", "file.upload"},
+    "pro": {"library.read", "case.own", "report.own", "file.upload", "compare.use"},
+    "lawyer": {"library.read", "case.own", "report.own", "file.upload", "compare.use", "analysis.annotate"},
+    "company": {"library.read", "case.own", "report.own", "file.upload", "compare.use", "org.library"},
+    "content_manager": {"library.read", "content.edit", "sources.manage", "judgments.manage"},
+    "reviewer": {"library.read", "content.edit", "content.approve", "judgments.manage", "citations.review"},
+    "admin": {"library.read", "content.edit", "content.approve", "sources.manage", "judgments.manage",
+              "citations.review", "users.manage", "plans.manage", "audit.read"},
+}
+
+
+def has_perm(role: str, perm: str) -> bool:
+    return perm in PERMISSIONS.get(role, set())
+
+
+# ---------- كلمات المرور (scrypt) ----------
+def hash_password(pw: str) -> str:
+    salt = os.urandom(16)
+    dk = hashlib.scrypt(pw.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return "scrypt$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(dk).decode()
+
+
+def verify_password(pw: str, stored: str) -> bool:
+    try:
+        _, s, h = stored.split("$")
+        dk = hashlib.scrypt(pw.encode(), salt=base64.b64decode(s), n=2**14, r=8, p=1, dklen=32)
+        return hmac.compare_digest(dk, base64.b64decode(h))
+    except Exception:
+        return False
+
+
+def validate_password_strength(pw: str) -> str | None:
+    if len(pw) < 10:
+        return "كلمة المرور يجب ألا تقل عن 10 أحرف"
+    if pw.isdigit() or pw.isalpha():
+        return "استخدم مزيجاً من الحروف والأرقام"
+    return None
+
+
+# ---------- الرموز JWT ----------
+def make_token(user_id: int, role: str) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {"sub": str(user_id), "role": role, "iat": now, "exp": now + timedelta(hours=12)}
+    return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+
+
+def _decode(token: str) -> dict:
+    return jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
+
+
+def optional_user(request: Request) -> dict | None:
+    auth = request.headers.get("authorization", "")
+    if not auth.lower().startswith("bearer "):
+        return None
+    try:
+        data = _decode(auth[7:])
+    except jwt.PyJWTError:
+        raise HTTPException(401, "انتهت الجلسة أو الرمز غير صالح. سجّل الدخول مرة أخرى.")
+    row = q1("SELECT id, email, display_name, role, org_id, plan_code, is_active FROM users WHERE id=?", (int(data["sub"]),))
+    if not row or not row["is_active"]:
+        raise HTTPException(401, "الحساب غير موجود أو معطّل")
+    return dict(row)
+
+
+def current_user(user: dict | None = Depends(optional_user)) -> dict:
+    if not user:
+        raise HTTPException(401, "يلزم تسجيل الدخول")
+    return user
+
+
+def require(perm: str):
+    def dep(user: dict = Depends(current_user)) -> dict:
+        if not has_perm(user["role"], perm):
+            raise HTTPException(403, "ليست لديك صلاحية لهذا الإجراء")
+        return user
+    return dep
+
+
+def audit(actor_id: int | None, action: str, target: str, details: str = ""):
+    with tx() as c:
+        c.execute("INSERT INTO audit_log(actor_id, action, target, details) VALUES (?,?,?,?)", (actor_id, action, target, details[:500]))
+
+
+# ---------- تحديد المعدل (في الذاكرة؛ استبدله بـ Redis عند تعدد الخوادم) ----------
+_hits: dict[str, deque] = defaultdict(deque)
+
+
+def rate_limit(request: Request):
+    parts = request.url.path.strip("/").split("/")
+    group = parts[1] if len(parts) > 1 else parts[0]
+    key = (request.client.host if request.client else "x") + ":" + group
+    now = time.time()
+    dq = _hits[key]
+    while dq and now - dq[0] > 60:
+        dq.popleft()
+    if len(dq) >= settings.rate_limit_per_minute:
+        raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
+    dq.append(now)
+
+
+def reset_rate_limits():
+    _hits.clear()
+
+
+# ---------- تشفير الملفات أثناء التخزين ----------
+def fernet() -> Fernet:
+    return Fernet(settings.file_encryption_key.encode())
+
+
+def encrypt(data: bytes) -> bytes:
+    return fernet().encrypt(data)
+
+
+def decrypt(data: bytes) -> bytes:
+    return fernet().decrypt(data)

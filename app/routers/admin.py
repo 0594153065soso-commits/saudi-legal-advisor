@@ -1,0 +1,457 @@
+import json
+from urllib.parse import urlparse
+
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from .. import files as filesvc
+from .. import library
+from ..db import q, q1, rows, tx
+from ..security import ROLES, audit, rate_limit, require
+
+router = APIRouter(prefix="/api/admin", tags=["الإدارة"], dependencies=[Depends(rate_limit)])
+
+
+# ------------------------------------------------------------------ المصادر
+class SourceIn(BaseModel):
+    name_ar: str
+    category: str = "قطاعي"
+    allowed_domain: str
+    home_url: str
+    legislation_url: str | None = None
+    doc_types: str = ""
+    access_method: str = "manual"
+    terms_notes: str | None = None
+    status: str = "needs_review"
+    reviewer: str | None = None
+    access_notes: str = ""
+
+
+def _check_url(url: str | None, allowed_domain: str):
+    if not url:
+        return
+    u = urlparse(url)
+    if u.scheme != "https" or not (u.hostname or "").endswith(allowed_domain.lstrip(".")):
+        raise HTTPException(400, f"الرابط يجب أن يكون https وضمن النطاق المسموح {allowed_domain}")
+
+
+@router.get("/sources")
+def sources(user=Depends(require("library.read"))):
+    if user["role"] not in ("admin", "content_manager", "reviewer"):
+        raise HTTPException(403, "ليست لديك صلاحية")
+    out = rows(q("SELECT s.*, (SELECT COUNT(*) FROM documents d WHERE d.source_id=s.id) AS documents FROM sources s ORDER BY category, name_ar"))
+    return out
+
+
+@router.post("/sources")
+def add_source(body: SourceIn, user=Depends(require("sources.manage"))):
+    _check_url(body.home_url, body.allowed_domain)
+    _check_url(body.legislation_url, body.allowed_domain)
+    d = body.model_dump(exclude_none=True)
+    with tx() as c:
+        cur = c.execute(f"INSERT INTO sources({','.join(d)}) VALUES ({','.join('?' * len(d))})", list(d.values()))
+    audit(user["id"], "source.create", f"source:{cur.lastrowid}", body.name_ar)
+    return {"id": cur.lastrowid}
+
+
+class SourcePatch(BaseModel):
+    status: str | None = None
+    reviewer: str | None = None
+    access_notes: str | None = None
+    terms_notes: str | None = None
+    access_method: str | None = None
+    legislation_url: str | None = None
+
+
+@router.patch("/sources/{sid}")
+def patch_source(sid: int, body: SourcePatch, user=Depends(require("sources.manage"))):
+    s = q1("SELECT * FROM sources WHERE id=?", (sid,))
+    if not s:
+        raise HTTPException(404, "المصدر غير موجود")
+    d = body.model_dump(exclude_none=True)
+    if "legislation_url" in d:
+        _check_url(d["legislation_url"], s["allowed_domain"])
+    if d:
+        with tx() as c:
+            c.execute(f"UPDATE sources SET {','.join(k + '=?' for k in d)} WHERE id=?", list(d.values()) + [sid])
+        if d.get("status") == "stopped":
+            with tx() as c:  # إيقاف مصدر عند الشك يوقف وثائقه عن محرك الإجابة
+                c.execute("UPDATE documents SET is_enabled=0 WHERE source_id=?", (sid,))
+            library._INDEX.invalidate()
+    audit(user["id"], "source.update", f"source:{sid}", json.dumps(d, ensure_ascii=False))
+    return {"ok": True}
+
+
+@router.post("/sources/{sid}/check")
+def check_source(sid: int, user=Depends(require("sources.manage"))):
+    """يفحص توفر الرابط الرسمي (كشف الروابط المعطلة). لا يطلب إلا روابط ضمن النطاق المسموح للمصدر (حماية من SSRF)."""
+    s = q1("SELECT * FROM sources WHERE id=?", (sid,))
+    if not s:
+        raise HTTPException(404, "المصدر غير موجود")
+    url = s["legislation_url"] or s["home_url"]
+    _check_url(url, s["allowed_domain"])
+    try:
+        r = httpx.head(url, follow_redirects=False, timeout=10)
+        result = f"HTTP {r.status_code}"
+        ok = r.status_code < 400
+    except Exception as e:
+        result, ok = f"تعذر الوصول: {type(e).__name__}", False
+    with tx() as c:
+        c.execute("UPDATE sources SET last_sync_at=datetime('now'), last_sync_result=?" + (", last_verified_at=datetime('now')" if ok else "") + " WHERE id=?", (result, sid))
+    return {"ok": ok, "result": result}
+
+
+# ------------------------------------------------------------------ الوثائق
+class DocIn(BaseModel):
+    title: str = Field(min_length=3)
+    doc_type: str
+    issuer: str
+    text: str = Field(min_length=10)
+    doc_number: str | None = None
+    source_id: int | None = None
+    domain_code: str | None = None
+    issued_at: str | None = None
+    published_at: str | None = None
+    effective_at: str | None = None
+    legal_status: str = "unverified"
+    status_evidence: str | None = None
+    official_url: str | None = None
+    keywords: str = ""
+    usage_rights: str = "لم تحدد"
+    is_demo: int = 0
+
+
+def _validate_doc(d: dict):
+    if d["doc_type"] not in library.DOC_TYPES:
+        raise HTTPException(400, "نوع وثيقة غير معروف")
+    if d.get("legal_status") not in library.LEGAL_STATUS:
+        raise HTTPException(400, "حالة غير معروفة")
+    if d.get("official_url"):
+        if not d.get("source_id"):
+            raise HTTPException(400, "الرابط الرسمي يتطلب ربط الوثيقة بمصدر مسجل")
+        s = q1("SELECT allowed_domain FROM sources WHERE id=?", (d["source_id"],))
+        if not s:
+            raise HTTPException(400, "المصدر غير موجود")
+        _check_url(d["official_url"], s["allowed_domain"])
+
+
+@router.post("/documents")
+def import_document(body: DocIn, user=Depends(require("content.edit"))):
+    d = body.model_dump()
+    text = d.pop("text")
+    _validate_doc(d)
+    r = library.create_document(d, text, user["id"])
+    audit(user["id"], "document.import", f"document:{r['document_id']}", body.title)
+    return r | {"review_status": "pending", "message": "أضيفت الوثيقة بحالة «قيد المراجعة» ولن تُستخدم في الإجابات حتى اعتمادها."}
+
+
+@router.post("/documents/upload")
+async def import_document_file(file: UploadFile = File(...), meta: str = Form(...), user=Depends(require("content.edit"))):
+    data = await file.read(25 * 1024 * 1024 + 1)
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(400, "الملف أكبر من 25 ميجابايت")
+    try:
+        mime = filesvc.sniff(file.filename or "x", data)
+        text, method = filesvc.extract_text(mime, data)
+    except filesvc.UploadError as e:
+        raise HTTPException(400, str(e))
+    if not text.strip():
+        raise HTTPException(400, "تعذر استخراج نص من الملف (قد يحتاج OCR). الصق النص يدوياً.")
+    d = json.loads(meta)
+    d["text"] = text
+    return import_document(DocIn(**d), user)
+
+
+class VersionIn(BaseModel):
+    text: str = Field(min_length=10)
+    change_summary: str = ""
+
+
+@router.post("/documents/{doc_id}/versions")
+def new_version(doc_id: int, body: VersionIn, user=Depends(require("content.edit"))):
+    if not q1("SELECT 1 FROM documents WHERE id=?", (doc_id,)):
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    vid = library.add_version(doc_id, body.text, user["id"], body.change_summary)
+    if vid is None:
+        return {"changed": False, "message": "البصمة الرقمية لم تتغير؛ لا يوجد إصدار جديد."}
+    audit(user["id"], "document.version", f"document:{doc_id}", f"version:{vid}")
+    return {"changed": True, "version_id": vid, "message": "أنشئ إصدار جديد قيد المراجعة. الإصدار المعتمد الحالي يبقى مستخدماً حتى الاعتماد."}
+
+
+class ReviewIn(BaseModel):
+    approve: bool
+    notes: str = ""
+
+
+@router.post("/versions/{vid}/review")
+def review(vid: int, body: ReviewIn, user=Depends(require("content.approve"))):
+    try:
+        r = library.review_version(vid, user["id"], body.approve, body.notes)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(user["id"], "version.approve" if body.approve else "version.reject", f"version:{vid}", body.notes)
+    return r
+
+
+@router.get("/documents")
+def all_documents(status: str | None = None, user=Depends(require("content.edit"))):
+    sql = """SELECT d.id, d.uid, d.title, d.doc_type, d.issuer, d.legal_status, d.is_enabled, d.is_demo, d.domain_code, d.last_verified_at,
+                    d.current_version_id, s.name_ar AS source_name,
+                    (SELECT COUNT(*) FROM document_versions v WHERE v.document_id=d.id AND v.review_status='pending') AS pending_versions
+             FROM documents d LEFT JOIN sources s ON s.id=d.source_id"""
+    out = rows(q(sql + " ORDER BY d.id DESC"))
+    if status == "pending":
+        out = [d for d in out if d["pending_versions"]]
+    return out
+
+
+@router.get("/review-queue")
+def review_queue(user=Depends(require("content.edit"))):
+    return rows(q("""SELECT v.id AS version_id, v.version_no, v.created_at, v.change_summary, v.sha256, v.submitted_by, d.id AS document_id, d.title,
+                            (SELECT id FROM document_versions p WHERE p.document_id=d.id AND p.review_status='approved') AS approved_version_id
+                     FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.review_status='pending' ORDER BY v.id"""))
+
+
+class DocPatch(BaseModel):
+    legal_status: str | None = None
+    status_evidence: str | None = None
+    is_enabled: int | None = None
+    effective_at: str | None = None
+    amended_at: str | None = None
+    official_url: str | None = None
+    domain_code: str | None = None
+    keywords: str | None = None
+
+
+@router.patch("/documents/{doc_id}")
+def patch_document(doc_id: int, body: DocPatch, user=Depends(require("content.edit"))):
+    d0 = q1("SELECT * FROM documents WHERE id=?", (doc_id,))
+    if not d0:
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    d = body.model_dump(exclude_none=True)
+    if d.get("legal_status") == "in_force":
+        if not has_approve(user):
+            raise HTTPException(403, "تغيير الحالة إلى «نافذة» يتطلب مراجعاً مختصاً")
+        if not (d.get("status_evidence") or d0["status_evidence"]):
+            raise HTTPException(400, "لا تُوضع حالة «نافذة» إلا مع سند موثوق (status_evidence)")
+    if "legal_status" in d and d["legal_status"] not in library.LEGAL_STATUS:
+        raise HTTPException(400, "حالة غير معروفة")
+    if "official_url" in d:
+        _validate_doc({**dict(d0), **d})
+    if d:
+        with tx() as c:
+            c.execute(f"UPDATE documents SET {','.join(k + '=?' for k in d)} WHERE id=?", list(d.values()) + [doc_id])
+        library._INDEX.invalidate()
+    audit(user["id"], "document.update", f"document:{doc_id}", json.dumps(d, ensure_ascii=False))
+    return {"ok": True}
+
+
+def has_approve(user) -> bool:
+    from ..security import has_perm
+    return has_perm(user["role"], "content.approve")
+
+
+class LinkIn(BaseModel):
+    to_document_id: int
+    relation: str = Field(pattern="^(implements|amends|repeals|related)$")
+
+
+@router.post("/documents/{doc_id}/links")
+def link_documents(doc_id: int, body: LinkIn, user=Depends(require("content.edit"))):
+    if not q1("SELECT 1 FROM documents WHERE id=?", (doc_id,)) or not q1("SELECT 1 FROM documents WHERE id=?", (body.to_document_id,)):
+        raise HTTPException(404, "وثيقة غير موجودة")
+    with tx() as c:
+        c.execute("INSERT INTO document_links(from_document_id, to_document_id, relation) VALUES (?,?,?)", (doc_id, body.to_document_id, body.relation))
+        if body.relation == "amends":
+            c.execute("UPDATE documents SET amends_document_id=? WHERE id=?", (body.to_document_id, doc_id))
+        if body.relation == "repeals":
+            c.execute("UPDATE documents SET repealed_by_document_id=? WHERE id=?", (doc_id, body.to_document_id))
+    audit(user["id"], "document.link", f"document:{doc_id}", f"{body.relation}->{body.to_document_id}")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ الأحكام
+class JudgmentIn(BaseModel):
+    court: str
+    dispute_type: str
+    facts: str
+    domain_code: str | None = None
+    circuit: str | None = None
+    case_number: str | None = None
+    judgment_date: str | None = None
+    claims: str | None = None
+    legal_issues: str | None = None
+    relied_texts: str | None = None
+    principle: str | None = None
+    ruling: str | None = None
+    outcome_direction: str | None = None
+    source_url: str | None = None
+    finality: str | None = None
+
+
+@router.post("/judgments")
+def add_judgment(body: JudgmentIn, user=Depends(require("judgments.manage"))):
+    j = body.model_dump(exclude_none=True)
+    j["norm_text"] = library.judgment_norm(j)
+    with tx() as c:
+        cur = c.execute(f"INSERT INTO judgments({','.join(j)}) VALUES ({','.join('?' * len(j))})", list(j.values()))
+    audit(user["id"], "judgment.create", f"judgment:{cur.lastrowid}")
+    return {"id": cur.lastrowid, "review_status": "pending"}
+
+
+@router.get("/judgments")
+def list_judgments(user=Depends(require("judgments.manage"))):
+    out = rows(q("SELECT * FROM judgments ORDER BY id DESC"))
+    for r in out:
+        r.pop("norm_text", None)
+    return out
+
+
+@router.post("/judgments/{jid}/review")
+def review_judgment(jid: int, body: ReviewIn, user=Depends(require("content.approve"))):
+    with tx() as c:
+        c.execute("UPDATE judgments SET review_status=? WHERE id=?", ("approved" if body.approve else "rejected", jid))
+    audit(user["id"], "judgment.review", f"judgment:{jid}", str(body.approve))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ الاستشهادات والتدقيق
+@router.get("/citation-reports")
+def citation_reports(user=Depends(require("citations.review"))):
+    return rows(q("""SELECT r.*, a.label, d.title FROM citation_reports r LEFT JOIN articles a ON a.id=r.article_id
+                     LEFT JOIN documents d ON d.id=a.document_id ORDER BY r.id DESC"""))
+
+
+class ResolveIn(BaseModel):
+    status: str = Field(pattern="^(resolved|dismissed)$")
+
+
+@router.post("/citation-reports/{rid}")
+def resolve_report(rid: int, body: ResolveIn, user=Depends(require("citations.review"))):
+    with tx() as c:
+        c.execute("UPDATE citation_reports SET status=? WHERE id=?", (body.status, rid))
+    audit(user["id"], "citation.resolve", f"citation_report:{rid}", body.status)
+    return {"ok": True}
+
+
+@router.get("/answer-audit")
+def answer_audit(user=Depends(require("audit.read"))):
+    out = rows(q("SELECT * FROM answer_audit ORDER BY id DESC LIMIT 200"))
+    for r in out:
+        for k in ("retrieved", "cited", "rejected_citations"):
+            r[k] = json.loads(r[k])
+    return out
+
+
+@router.get("/audit-log")
+def audit_log(user=Depends(require("audit.read"))):
+    return rows(q("SELECT * FROM audit_log ORDER BY id DESC LIMIT 300"))
+
+
+@router.get("/stats")
+def stats(user=Depends(require("content.edit"))):
+    one = lambda sql: q1(sql)["n"]
+    return {
+        "documents": one("SELECT COUNT(*) n FROM documents"),
+        "approved_documents": one("SELECT COUNT(*) n FROM documents WHERE current_version_id IS NOT NULL"),
+        "demo_documents": one("SELECT COUNT(*) n FROM documents WHERE is_demo=1"),
+        "pending_versions": one("SELECT COUNT(*) n FROM document_versions WHERE review_status='pending'"),
+        "articles_indexed": one("SELECT COUNT(*) n FROM articles a JOIN documents d ON d.current_version_id=a.version_id"),
+        "judgments": one("SELECT COUNT(*) n FROM judgments"),
+        "sources": one("SELECT COUNT(*) n FROM sources"),
+        "sources_active": one("SELECT COUNT(*) n FROM sources WHERE status='active'"),
+        "users": one("SELECT COUNT(*) n FROM users"),
+        "analyses": one("SELECT COUNT(*) n FROM answer_audit"),
+        "unsupported_answers": one("SELECT COUNT(*) n FROM answer_audit WHERE outcome='insufficient_sources'"),
+        "open_citation_reports": one("SELECT COUNT(*) n FROM citation_reports WHERE status='open'"),
+    }
+
+
+# ------------------------------------------------------------------ المستخدمون والباقات
+@router.get("/users")
+def users(user=Depends(require("users.manage"))):
+    return rows(q("SELECT id, email, display_name, role, plan_code, org_id, is_active, created_at FROM users ORDER BY id"))
+
+
+class UserPatch(BaseModel):
+    role: str | None = None
+    plan_code: str | None = None
+    is_active: int | None = None
+    org_id: int | None = None
+
+
+@router.patch("/users/{uid}")
+def patch_user(uid: int, body: UserPatch, user=Depends(require("users.manage"))):
+    d = body.model_dump(exclude_none=True)
+    if "role" in d and d["role"] not in ROLES:
+        raise HTTPException(400, "دور غير معروف")
+    if uid == user["id"] and ("role" in d or d.get("is_active") == 0):
+        raise HTTPException(400, "لا يمكنك تغيير دورك أو تعطيل حسابك بنفسك")
+    if d:
+        with tx() as c:
+            c.execute(f"UPDATE users SET {','.join(k + '=?' for k in d)} WHERE id=?", list(d.values()) + [uid])
+    audit(user["id"], "user.update", f"user:{uid}", json.dumps(d))
+    return {"ok": True}
+
+
+class OrgIn(BaseModel):
+    name: str
+    kind: str = Field(pattern="^(law_firm|company)$")
+
+
+@router.post("/organizations")
+def create_org(body: OrgIn, user=Depends(require("users.manage"))):
+    with tx() as c:
+        cur = c.execute("INSERT INTO organizations(name, kind) VALUES (?,?)", (body.name, body.kind))
+    return {"id": cur.lastrowid}
+
+
+class PlanPatch(BaseModel):
+    name_ar: str | None = None
+    monthly_analyses: int | None = None
+    monthly_searches: int | None = None
+    max_uploads: int | None = None
+    price_sar_monthly: float | None = None
+    vat_percent: float | None = None
+    discount_percent: float | None = None
+    active: int | None = None
+    unlimited_analyses: bool = False
+
+
+@router.patch("/plans/{code}")
+def patch_plan(code: str, body: PlanPatch, user=Depends(require("plans.manage"))):
+    if not q1("SELECT 1 FROM plans WHERE code=?", (code,)):
+        raise HTTPException(404, "الباقة غير موجودة")
+    d = body.model_dump(exclude_none=True)
+    unl = d.pop("unlimited_analyses", False)
+    if unl:
+        d["monthly_analyses"] = None
+    sets = [k + "=?" for k in d] + ["updated_at=datetime('now')"]
+    with tx() as c:
+        c.execute(f"UPDATE plans SET {','.join(sets)} WHERE code=?", list(d.values()) + [code])
+        if unl:
+            c.execute("UPDATE plans SET monthly_analyses=NULL WHERE code=?", (code,))
+    audit(user["id"], "plan.update", f"plan:{code}", json.dumps(d))
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ التصنيف
+class DomainIn(BaseModel):
+    code: str = Field(pattern=r"^[a-z_.0-9]+$")
+    name_ar: str
+    parent_code: str | None = None
+    keywords: str = ""
+
+
+@router.post("/domains")
+def add_domain(body: DomainIn, user=Depends(require("content.edit"))):
+    parent = q1("SELECT id FROM domains WHERE code=?", (body.parent_code,)) if body.parent_code else None
+    if body.parent_code and not parent:
+        raise HTTPException(400, "المجال الأب غير موجود")
+    with tx() as c:
+        c.execute("INSERT INTO domains(code, parent_id, name_ar, keywords) VALUES (?,?,?,?)", (body.code, parent["id"] if parent else None, body.name_ar, body.keywords))
+    audit(user["id"], "domain.create", f"domain:{body.code}")
+    return {"ok": True}
