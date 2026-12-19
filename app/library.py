@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from . import arabic
+from .config import settings
 from .db import q, q1, rows, tx
 
 DOC_TYPES = {
@@ -36,8 +37,9 @@ def sha256(text: str) -> str:
 # ------------------------------------------------------------------ الاستيراد والإصدارات
 def create_document(meta: dict, full_text: str, submitted_by: int | None) -> dict:
     """ينشئ وثيقة جديدة بإصدار أول «قيد المراجعة». لا تستخدم في الإجابات حتى الاعتماد."""
-    if meta.get("legal_status") == "in_force" and not (meta.get("status_evidence") or "").strip():
-        meta["legal_status"] = "unverified"  # لا نضع «نافذة» بلا سند
+    if meta.get("legal_status") in ("in_force", "amended"):
+        # الحالة النظامية لا تثبت بالإدخال؛ تُوثق لاحقاً عبر تحقق رسمي مسجل (record_official_check)
+        meta["legal_status"] = "unverified"
     if meta.get("doc_type") == "draft":
         meta["legal_status"] = "draft"
     fields = ["title", "doc_type", "issuer", "doc_number", "source_id", "country", "jurisdiction", "domain_code",
@@ -92,7 +94,8 @@ def review_version(version_id: int, reviewer_id: int, approve: bool, notes: str 
             c.execute("UPDATE document_versions SET review_status='superseded' WHERE document_id=? AND review_status='approved'", (v["document_id"],))
             c.execute("UPDATE document_versions SET review_status='approved', reviewed_by=?, reviewed_at=?, review_notes=? WHERE id=?",
                       (reviewer_id, now_iso(), notes, version_id))
-            c.execute("UPDATE documents SET current_version_id=?, last_verified_at=? WHERE id=?", (version_id, now_iso(), v["document_id"]))
+            # الاعتماد مراجعة داخلية للنص المقدم، وليس تحققاً من المصدر الرسمي (لا نحدّث last_verified_at هنا)
+            c.execute("UPDATE documents SET current_version_id=?, last_internal_review_at=? WHERE id=?", (version_id, now_iso(), v["document_id"]))
         else:
             c.execute("UPDATE document_versions SET review_status='rejected', reviewed_by=?, reviewed_at=?, review_notes=? WHERE id=?",
                       (reviewer_id, now_iso(), notes, version_id))
@@ -104,6 +107,29 @@ def review_version(version_id: int, reviewer_id: int, approve: bool, notes: str 
                        f"اعتُمد الإصدار {v['version_no']} من الوثيقة. {v['change_summary'] or ''}".strip()))
     _INDEX.invalidate()
     return {"version_id": version_id, "approved": approve}
+
+
+def record_official_check(doc_id: int, checker_id: int, matches: bool, notes: str, status_confirmed: str | None = None) -> dict:
+    """يسجل مقارنة موثقة بالنص المنشور رسمياً. وحده يحدّث «آخر تحقق من المصدر»."""
+    d = q1("SELECT id, current_version_id, official_url, source_id FROM documents WHERE id=?", (doc_id,))
+    if not d:
+        raise ValueError("الوثيقة غير موجودة")
+    if not d["official_url"] or not d["source_id"]:
+        raise ValueError("لا يمكن التحقق دون مصدر مسجل ورابط رسمي")
+    ts = now_iso()
+    with tx() as c:
+        c.execute("INSERT INTO source_verifications(document_id, version_id, checked_by, checked_at, official_url, matches, status_confirmed, notes) VALUES (?,?,?,?,?,?,?,?)",
+                  (doc_id, d["current_version_id"], checker_id, ts, d["official_url"], 1 if matches else 0, status_confirmed, notes))
+        if matches:
+            c.execute("UPDATE documents SET last_verified_at=? WHERE id=?", (ts, doc_id))
+            if status_confirmed in ("in_force", "amended"):
+                c.execute("UPDATE documents SET legal_status=?, status_verified_by=?, status_verified_at=? WHERE id=?",
+                          (status_confirmed, checker_id, ts, doc_id))
+        else:
+            # عدم المطابقة يوقف الوثيقة فوراً حتى تُصحح
+            c.execute("UPDATE documents SET is_enabled=0 WHERE id=?", (doc_id,))
+    _INDEX.invalidate()
+    return {"document_id": doc_id, "matches": matches, "checked_at": ts}
 
 
 def diff_versions(old_vid: int, new_vid: int) -> dict:
@@ -194,6 +220,19 @@ class SemanticIndex:
 _INDEX = SemanticIndex()
 
 
+def eligibility_clause() -> str:
+    """شرط أهلية الوثيقة للاستخدام في الإجابات. مصدر واحد للحقيقة يستخدمه البحث والتحقق من الاستشهاد.
+    يتطلب جدولي d (documents) و s (sources، بربط LEFT JOIN)."""
+    base = ("d.is_enabled=1 AND d.country='SA' AND d.doc_type!='draft' "
+            "AND d.legal_status NOT IN ('draft','repealed','expired') AND (s.id IS NULL OR s.status!='stopped')")
+    if settings.strict_sources:
+        # الوضع الصارم (إلزامي في الإنتاج): مصدر رسمي نشط + رابط رسمي + حالة نظامية موثقة بسجل تحقق، ولا بيانات تجريبية.
+        # مكتبة المؤسسة الخاصة مستثناة لأنها سياسات المؤسسة نفسها وتبقى معزولة بـ org_id.
+        base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND s.status='active' AND d.official_url IS NOT NULL"
+                 " AND d.legal_status IN ('in_force','amended') AND d.status_verified_at IS NOT NULL))")
+    return base
+
+
 def _eligible_filter(include_unapproved: bool, org_id: int | None, include_drafts: bool) -> tuple[str, list]:
     where = ["d.is_enabled=1", "d.country='SA'"]
     params: list = []
@@ -202,13 +241,32 @@ def _eligible_filter(include_unapproved: bool, org_id: int | None, include_draft
     else:
         where.append("a.version_id = (SELECT MAX(id) FROM document_versions WHERE document_id=d.id)")
     if not include_drafts:
-        where.append("d.legal_status NOT IN ('draft','repealed','expired')")
+        where.append(eligibility_clause())
     if org_id:
         where.append("(d.org_id IS NULL OR d.org_id=?)")
         params.append(org_id)
     else:
         where.append("d.org_id IS NULL")
     return " AND ".join(where), params
+
+
+def is_staff(user: dict | None) -> bool:
+    return bool(user) and user["role"] in ("admin", "reviewer", "content_manager")
+
+
+def article_for_viewer(article_id: int, user: dict | None) -> dict | None:
+    """سياسة عرض موحدة للمواد (العرض، المجاورات، المقارنة):
+    غير الموظفين لا يرون إلا مواد إصدار معتمد أو سابق معتمد، لوثيقة مفعّلة، ضمن مكتبتهم."""
+    a = q1("""SELECT a.*, d.org_id, d.is_enabled, d.current_version_id, v.review_status
+              FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
+              WHERE a.id=?""", (article_id,))
+    if not a:
+        return None
+    if a["org_id"] and (not user or user.get("org_id") != a["org_id"]):
+        return None
+    if not is_staff(user) and (a["review_status"] not in ("approved", "superseded") or not a["is_enabled"]):
+        return None
+    return dict(a)
 
 
 def search_articles(query: str, *, limit: int = 8, domain: str | None = None, doc_type: str | None = None,
@@ -236,6 +294,7 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
                      d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, v.version_no,
                      v.review_status
               FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
+              LEFT JOIN sources s ON s.id=d.source_id
               WHERE {where}"""
     eligible = {r["id"]: dict(r) for r in q(base, params)}
     if not eligible:
@@ -285,12 +344,14 @@ def search_judgments(query: str, limit: int = 5, domain: str | None = None, incl
     toks = set(arabic.tokens(query, expand=True))
     if not toks:
         return []
-    sql = "SELECT * FROM judgments WHERE country='SA'"
+    sql = "SELECT j.* FROM judgments j LEFT JOIN sources s ON s.id=j.source_id WHERE j.country='SA'"
+    if settings.strict_sources:
+        sql += " AND j.is_demo=0 AND s.status='active' AND j.publication_ref IS NOT NULL"
     params: list = []
     if not include_unapproved:
-        sql += " AND review_status='approved'"
+        sql += " AND j.review_status='approved'"
     if domain:
-        sql += " AND domain_code=?"
+        sql += " AND j.domain_code=?"
         params.append(domain)
     out = []
     for r in q(sql, params):

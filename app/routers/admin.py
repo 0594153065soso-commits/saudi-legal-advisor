@@ -28,12 +28,40 @@ class SourceIn(BaseModel):
     access_notes: str = ""
 
 
+def host_in_domain(host: str | None, allowed_domain: str) -> bool:
+    """مطابقة آمنة: النطاق نفسه أو نطاق فرعي حقيقي له فقط (evilboe.gov.sa لا يطابق boe.gov.sa)."""
+    if not host:
+        return False
+    h = host.lower().rstrip(".")
+    dom = allowed_domain.lower().strip().lstrip(".").rstrip(".")
+    return bool(dom) and (h == dom or h.endswith("." + dom))
+
+
 def _check_url(url: str | None, allowed_domain: str):
     if not url:
         return
-    u = urlparse(url)
-    if u.scheme != "https" or not (u.hostname or "").endswith(allowed_domain.lstrip(".")):
-        raise HTTPException(400, f"الرابط يجب أن يكون https وضمن النطاق المسموح {allowed_domain}")
+    try:
+        u = urlparse(url.strip())
+        port = u.port
+    except ValueError:
+        raise HTTPException(400, "رابط غير صالح")
+    if u.scheme != "https" or u.username or u.password or port not in (None, 443) or not host_in_domain(u.hostname, allowed_domain):
+        raise HTTPException(400, f"الرابط يجب أن يكون https وضمن النطاق المسموح {allowed_domain} دون بيانات دخول أو منفذ مخصص")
+
+
+def _resolves_public(host: str) -> bool:
+    """حماية SSRF عند طلبات الخادم: كل عناوين النطاق يجب أن تكون عامة (لا شبكات داخلية أو محلية)."""
+    import ipaddress
+    import socket
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if not ip.is_global:
+            return False
+    return bool(infos)
 
 
 @router.get("/sources")
@@ -91,6 +119,8 @@ def check_source(sid: int, user=Depends(require("sources.manage"))):
         raise HTTPException(404, "المصدر غير موجود")
     url = s["legislation_url"] or s["home_url"]
     _check_url(url, s["allowed_domain"])
+    if not _resolves_public(urlparse(url).hostname):
+        raise HTTPException(400, "النطاق لا يشير إلى عنوان عام؛ رُفض الطلب (حماية SSRF)")
     try:
         r = httpx.head(url, follow_redirects=False, timeout=10)
         result = f"HTTP {r.status_code}"
@@ -232,11 +262,16 @@ def patch_document(doc_id: int, body: DocPatch, user=Depends(require("content.ed
     if not d0:
         raise HTTPException(404, "الوثيقة غير موجودة")
     d = body.model_dump(exclude_none=True)
-    if d.get("legal_status") == "in_force":
-        if not has_approve(user):
-            raise HTTPException(403, "تغيير الحالة إلى «نافذة» يتطلب مراجعاً مختصاً")
-        if not (d.get("status_evidence") or d0["status_evidence"]):
-            raise HTTPException(400, "لا تُوضع حالة «نافذة» إلا مع سند موثوق (status_evidence)")
+    if d.get("legal_status") in ("in_force", "amended"):
+        # الحالة النظامية الموثقة لا تُضبط بنص حر؛ تُسجل فقط عبر تحقق موثق من المصدر الرسمي
+        raise HTTPException(400, "حالة «نافذة/معدلة» تُسجل عبر «تحقق من المصدر الرسمي» (POST /api/admin/documents/{id}/official-check) لا بالتعديل المباشر")
+    if d.get("is_enabled") == 1 and d0["source_id"]:
+        src = q1("SELECT status FROM sources WHERE id=?", (d0["source_id"],))
+        if src and src["status"] == "stopped":
+            raise HTTPException(400, "لا يمكن تفعيل وثيقة مصدرها متوقف. أعد تفعيل المصدر أولاً بعد مراجعته.")
+    if "legal_status" in d:
+        # أي تغيير في الحالة يُسقط التحقق السابق منها
+        d["status_verified_at"] = None
     if "legal_status" in d and d["legal_status"] not in library.LEGAL_STATUS:
         raise HTTPException(400, "حالة غير معروفة")
     if "official_url" in d:
@@ -247,6 +282,43 @@ def patch_document(doc_id: int, body: DocPatch, user=Depends(require("content.ed
         library._INDEX.invalidate()
     audit(user["id"], "document.update", f"document:{doc_id}", json.dumps(d, ensure_ascii=False))
     return {"ok": True}
+
+
+class OfficialCheckIn(BaseModel):
+    matches: bool
+    status_confirmed: str | None = Field(default=None, pattern="^(in_force|amended|unverified)$")
+    notes: str = Field(min_length=10, max_length=2000)
+
+
+@router.post("/documents/{doc_id}/official-check")
+def official_check(doc_id: int, body: OfficialCheckIn, user=Depends(require("content.approve"))):
+    """مقارنة موثقة بالنص المنشور رسمياً: يسجلها مراجع مختص مع ملاحظاته. وحدها تحدّث «آخر تحقق» والحالة الموثقة."""
+    d = q1("SELECT d.source_id, s.status FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.id=?", (doc_id,))
+    if not d:
+        raise HTTPException(404, "الوثيقة غير موجودة")
+    if body.status_confirmed in ("in_force", "amended") and (not d["source_id"] or d["status"] != "active"):
+        raise HTTPException(400, "توثيق النفاذ يتطلب مصدراً رسمياً مسجلاً بحالة «نشط»")
+    try:
+        r = library.record_official_check(doc_id, user["id"], body.matches, body.notes, body.status_confirmed)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(user["id"], "document.official_check", f"document:{doc_id}", f"matches={body.matches} status={body.status_confirmed}")
+    return r
+
+
+@router.get("/readiness")
+def readiness(user=Depends(require("audit.read"))):
+    """فحص جاهزية التشغيل: الوضع الصارم، البيانات التجريبية، صلاحية معرّف النموذج."""
+    from ..config import settings
+    from ..llm import check_model_ready
+    return {
+        "env": settings.env, "strict_sources": settings.strict_sources,
+        "demo_documents_present": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=1 AND is_enabled=1")["n"],
+        "eligible_documents": q1(f"SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.current_version_id IS NOT NULL AND {library.eligibility_clause()}")["n"],
+        "active_sources": q1("SELECT COUNT(*) n FROM sources WHERE status='active'")["n"],
+        "llm_provider": settings.llm_provider, "llm_model": settings.anthropic_model if settings.llm_provider == "anthropic" else None,
+        "llm_model_check": check_model_ready() if settings.llm_provider == "anthropic" else {"ok": None, "detail": "المزود الاستخراجي لا يحتاج نموذجاً"},
+    }
 
 
 def has_approve(user) -> bool:
@@ -290,11 +362,25 @@ class JudgmentIn(BaseModel):
     outcome_direction: str | None = None
     source_url: str | None = None
     finality: str | None = None
+    source_id: int | None = None
+    publication_ref: str | None = None
+    usage_rights: str = "لم تحدد"
 
 
 @router.post("/judgments")
 def add_judgment(body: JudgmentIn, user=Depends(require("judgments.manage"))):
+    from .. import arabic
     j = body.model_dump(exclude_none=True)
+    if j.get("source_url"):
+        if not j.get("source_id"):
+            raise HTTPException(400, "رابط الحكم يتطلب ربطه بمصدر رسمي مسجل")
+        s = q1("SELECT allowed_domain FROM sources WHERE id=?", (j["source_id"],))
+        if not s:
+            raise HTTPException(400, "المصدر غير موجود")
+        _check_url(j["source_url"], s["allowed_domain"])
+    for k in ("facts", "claims", "legal_issues", "ruling", "principle"):
+        if j.get(k):
+            j[k] = arabic.mask_pii(j[k])  # إخفاء البيانات الشخصية قبل النشر
     j["norm_text"] = library.judgment_norm(j)
     with tx() as c:
         cur = c.execute(f"INSERT INTO judgments({','.join(j)}) VALUES ({','.join('?' * len(j))})", list(j.values()))
@@ -312,8 +398,15 @@ def list_judgments(user=Depends(require("judgments.manage"))):
 
 @router.post("/judgments/{jid}/review")
 def review_judgment(jid: int, body: ReviewIn, user=Depends(require("content.approve"))):
+    from ..config import settings
+    j = q1("SELECT j.*, s.status AS source_status FROM judgments j LEFT JOIN sources s ON s.id=j.source_id WHERE j.id=?", (jid,))
+    if not j:
+        raise HTTPException(404, "الحكم غير موجود")
+    if body.approve and settings.strict_sources and not j["is_demo"] and (j["source_status"] != "active" or not j["publication_ref"]):
+        raise HTTPException(400, "اعتماد الحكم يتطلب مصدراً رسمياً نشطاً ومرجع نشر")
     with tx() as c:
-        c.execute("UPDATE judgments SET review_status=? WHERE id=?", ("approved" if body.approve else "rejected", jid))
+        c.execute("UPDATE judgments SET review_status=?, verified_at=datetime('now'), verified_by=? WHERE id=?",
+                  ("approved" if body.approve else "rejected", user["id"], jid))
     audit(user["id"], "judgment.review", f"judgment:{jid}", str(body.approve))
     return {"ok": True}
 

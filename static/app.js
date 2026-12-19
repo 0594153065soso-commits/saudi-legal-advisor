@@ -311,8 +311,21 @@ async function pageCase(id) {
     ));
   }
 
+  const ext = state.meta.external_ai || {};
+  const consentBox = ext.enabled ? (() => {
+    const cb = h("input", { type: "checkbox", id: "aiConsent", checked: !!c.external_ai_consent });
+    cb.addEventListener("change", async () => {
+      try { await api(`/cases/${id}/consent`, { body: { external_ai: cb.checked } }); toast(cb.checked ? "سُجلت موافقتك لهذه القضية" : "سُحبت الموافقة"); }
+      catch (ex) { toast(ex.message); cb.checked = !cb.checked; }
+    });
+    return h("div", { class: "notice" }, h("strong", {}, "اختياري: التحليل بمزود ذكاء اصطناعي خارجي"),
+      h("dl", { class: "kv small" }, h("dt", {}, "المزود"), h("dd", {}, ext.provider, " — ", ext.model), h("dt", {}, "ما يُرسل"), h("dd", {}, ext.data_sent),
+        h("dt", {}, "الغرض"), h("dd", {}, ext.purpose), h("dt", {}, "الاحتفاظ"), h("dd", {}, ext.retention), h("dt", {}, "مكان المعالجة"), h("dd", {}, ext.location)),
+      h("label", { class: "check" }, cb, h("span", {}, "أوافق على إرسال بيانات هذه القضية فقط إلى المزود المذكور. بدون موافقتك يُجرى التحليل داخل المنصة.")));
+  })() : null;
   analyzeBox.replaceChildren(
-    h("h2", {}, "التحليل"),
+    h("h2", {}, "التحليل"), consentBox,
+    c.files.some((f) => !f.user_confirmed_text) ? h("div", { class: "notice warn" }, "لديك مستندات لم تؤكد نصها بعد؛ لن تدخل في التحليل حتى تراجع نصها وتؤكده.") : null,
     h("p", { class: "muted small" }, "سنبحث في المكتبة المعتمدة فقط، ونتحقق من كل استشهاد قبل عرضه. قد يستغرق ذلك لحظات."),
     h("button", { class: "btn big", onclick: async (e) => {
       e.target.disabled = true; e.target.replaceChildren(h("span", { class: "spinner" }), " جارٍ البحث والتحقق…");
@@ -344,10 +357,13 @@ function citeRef(ct) {
 function analysisView(res, opts = {}) {
   const S = (letter, title, ...body) => h("section", { class: "section card" }, h("h2", {}, h("span", { class: "letter" }, letter + "."), title), ...body);
   const list = (items, empty = "لا يوجد") => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x))) : h("p", { class: "muted" }, empty));
-  const claimList = (items, empty) => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x.text, " ", (x.citations || []).map(citeRef)))) : h("p", { class: "muted" }, empty));
+  const claimList = (items, empty) => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x.text, " ", x.support_ar ? h("span", { class: "badge ok" }, x.support_ar) : null, " ", (x.citations || []).map(citeRef)))) : h("p", { class: "muted" }, empty));
   const out = [];
   if (res.demo_data_used) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), "هذا التحليل استند إلى «بيانات تجريبية» مصاغة لاختبار المنصة، وليست نصوصاً نظامية رسمية. لا تعتمد عليها في أي قرار."));
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
+  if (res.external_ai_notice) out.push(h("div", { class: "notice" }, res.external_ai_notice));
+  if (res.fallback_notice) out.push(h("div", { class: "notice warn" }, res.fallback_notice));
+  if (res.facts && res.facts.pending_documents && res.facts.pending_documents.length) out.push(h("div", { class: "notice warn" }, "مستندات لم تُستخدم لأن نصها غير مؤكد: ", res.facts.pending_documents.join("، ")));
   if (res.prediction_notice) out.push(h("div", { class: "notice" }, res.prediction_notice));
   if (res.injection_notice) out.push(h("div", { class: "notice warn" }, res.injection_notice));
   if (res.status === "insufficient_sources") {
@@ -375,9 +391,11 @@ function analysisView(res, opts = {}) {
         h("h3", {}, "نقاط الضعف والمخاطر"), res.weaknesses.length ? h("ul", {}, res.weaknesses.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد")),
       S("ز", "النصوص النظامية", res.legal_texts.map((lt) => h("div", { class: "cite" },
         h("div", { class: "row" }, h("strong", {}, lt.document_title, " — ", lt.article_label), statusBadge(lt.legal_status, lt.legal_status_ar), demoBadge(lt.is_demo),
-          h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no, " · آخر تحقق: ", fmtDate(lt.last_verified_at))),
+          h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no)),
+        h("p", { class: "small" }, h("strong", {}, "النص يقول:")),
         h("blockquote", {}, "«", lt.quote, "»"),
-        h("p", { class: "explain" }, h("strong", {}, "شرح مبسط: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")")),
+        h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")")),
+        h("p", { class: "small muted" }, "آخر تحقق من المصدر الرسمي: ", lt.last_verified_at ? fmtDate(lt.last_verified_at) : "لم يُتحقق بعد", " · آخر مراجعة داخلية: ", fmtDate(lt.last_internal_review_at)),
         h("div", { class: "row small" }, h("a", { href: `#/doc/${lt.document_id}?article=${lt.article_id}&version=${lt.version_id}` }, "افتح المادة في الوثيقة"),
           lt.official_url ? h("a", { href: lt.official_url, target: "_blank", rel: "noopener noreferrer" }, "المصدر الرسمي") : h("span", { class: "muted" }, "لا يوجد رابط رسمي مسجل"),
           opts.analysisId ? h("button", { class: "ref no-print", onclick: () => reportCitation(opts.analysisId, lt.article_id) }, "الإبلاغ عن خطأ في الاستشهاد") : null)))),
@@ -517,7 +535,8 @@ async function pageDoc(id, params) {
         h("dt", {}, "الحالة"), h("dd", {}, statusBadge(d.legal_status, d.legal_status_ar), d.status_evidence ? h("span", { class: "small muted" }, " السند: ", d.status_evidence) : null),
         h("dt", {}, "تاريخ الإصدار"), h("dd", {}, fmtDate(d.issued_at)), h("dt", {}, "تاريخ النشر"), h("dd", {}, fmtDate(d.published_at)),
         h("dt", {}, "تاريخ النفاذ"), h("dd", {}, fmtDate(d.effective_at)), h("dt", {}, "آخر تعديل"), h("dd", {}, fmtDate(d.amended_at)),
-        h("dt", {}, "آخر تحقق من المصدر"), h("dd", {}, fmtDate(d.last_verified_at)), h("dt", {}, "الاختصاص"), h("dd", {}, d.jurisdiction),
+        h("dt", {}, "آخر تحقق من المصدر الرسمي"), h("dd", {}, d.last_verified_at ? fmtDate(d.last_verified_at) : "لم يُتحقق بعد"),
+        h("dt", {}, "آخر مراجعة داخلية للنص"), h("dd", {}, fmtDate(d.last_internal_review_at)), h("dt", {}, "الاختصاص"), h("dd", {}, d.jurisdiction),
         h("dt", {}, "المصدر"), h("dd", {}, d.source_name || "—", " ", d.official_url ? h("a", { href: d.official_url, target: "_blank", rel: "noopener noreferrer" }, "الرابط الرسمي") : null),
         h("dt", {}, "المعرف"), h("dd", {}, d.uid), h("dt", {}, "حقوق الاستخدام"), h("dd", {}, d.usage_rights)),
         d.links.length ? h("p", { class: "small" }, "وثائق مرتبطة: ", d.links.map((l) => [h("a", { href: `#/doc/${l.id}` }, l.title), ` (${l.relation}) `])) : null,
@@ -740,6 +759,13 @@ const ADMIN = {
       return h("tr", {}, h("td", {}, h("a", { href: `#/doc/${d.id}` }, d.title), " ", demoBadge(d.is_demo), h("div", { class: "small muted" }, d.source_name || "")),
         h("td", {}, statusBadge(d.legal_status, state.meta.legal_status[d.legal_status])), h("td", {}, d.is_enabled ? "نعم" : "لا"), h("td", {}, d.pending_versions),
         h("td", {}, h("button", { class: "ref", onclick: async () => { await api(`/admin/documents/${d.id}`, { method: "PATCH", body: { is_enabled: d.is_enabled ? 0 : 1 } }); pageAdmin("docs"); } }, d.is_enabled ? "إيقاف" : "تفعيل"),
+          can("content.approve") ? (() => {
+            const notes = h("input", { type: "text", placeholder: "ملاحظات المقارنة بالنص الرسمي (10 أحرف على الأقل)" });
+            const st = h("select", {}, [["unverified", "الحالة تبقى غير متحقق منها"], ["in_force", "نافذة (موثق)"], ["amended", "معدلة (موثق)"]].map(([v, l]) => h("option", { value: v }, l)));
+            const run = async (matches) => { try { await api(`/admin/documents/${d.id}/official-check`, { body: { matches, notes: notes.value, status_confirmed: st.value } }); toast("سُجل التحقق"); pageAdmin("docs"); } catch (e) { toast(e.message); } };
+            return h("details", {}, h("summary", { class: "small" }, "تحقق من المصدر الرسمي"), notes, st,
+              h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: () => run(true) }, "النص مطابق للرسمي"), h("button", { class: "btn ghost", onclick: () => run(false) }, "غير مطابق (إيقاف)")));
+          })() : null,
           h("details", {}, h("summary", { class: "small" }, "إصدار جديد"), ta, h("button", { class: "btn ghost", onclick: async () => { const r = await api(`/admin/documents/${d.id}/versions`, { body: { text: ta.value, change_summary: "تحديث" } }); toast(r.message); } }, "إرسال للمراجعة"))));
     }));
   },

@@ -137,13 +137,16 @@ def get_file(file_id: int, user=Depends(current_user)):
 
 @router.post("/files/{file_id}/confirm")
 def confirm_file(file_id: int, body: ConfirmIn, user=Depends(current_user)):
+    import hashlib
     from ..security import encrypt
-    _own_file(file_id, user)
+    f = _own_file(file_id, user)
+    text = arabic.mask_pii(body.text) if body.text is not None else (decrypt(f["extracted_text_enc"]).decode() if f["extracted_text_enc"] else "")
+    if not text.strip():
+        raise HTTPException(400, "لا يوجد نص لتأكيده. اكتب النص المهم من المستند ثم أكّده.")
     with tx() as c:
-        if body.text is not None:
-            c.execute("UPDATE user_files SET extracted_text_enc=?, user_confirmed_text=1 WHERE id=?", (encrypt(arabic.mask_pii(body.text).encode()), file_id))
-        else:
-            c.execute("UPDATE user_files SET user_confirmed_text=1 WHERE id=?", (file_id,))
+        c.execute("""UPDATE user_files SET extracted_text_enc=?, user_confirmed_text=1, confirmed_sha256=?, confirmed_at=datetime('now'), confirmed_by=?
+                     WHERE id=?""", (encrypt(text.encode()), hashlib.sha256(text.encode()).hexdigest(), user["id"], file_id))
+    audit(user["id"], "file.confirm", f"file:{file_id}")
     return {"ok": True}
 
 
@@ -161,6 +164,26 @@ def delete_file(file_id: int, user=Depends(current_user)):
     with tx() as c:
         c.execute("DELETE FROM user_files WHERE id=?", (file_id,))
     audit(user["id"], "file.delete", f"file:{file_id}")
+    return {"ok": True}
+
+
+class ConsentIn(BaseModel):
+    external_ai: bool
+
+
+@router.post("/cases/{case_id}/consent")
+def set_consent(case_id: int, body: ConsentIn, user=Depends(current_user)):
+    """موافقة مستقلة لكل قضية على إرسال الوصف والإجابات لمزود خارجي. يمكن سحبها في أي وقت."""
+    from ..llm import external_ai_info
+    own_case(case_id, user)
+    info = external_ai_info()
+    if body.external_ai and not info["enabled"]:
+        raise HTTPException(400, "لا يوجد مزود خارجي مفعّل حالياً")
+    with tx() as c:
+        c.execute("UPDATE cases SET external_ai_consent=?, external_ai_consent_at=datetime('now'), external_ai_provider=? WHERE id=?",
+                  (1 if body.external_ai else 0, info["provider"] if body.external_ai else None, case_id))
+    _event(case_id, "consent", "موافقة على الإرسال لمزود خارجي" if body.external_ai else "سحب الموافقة على الإرسال الخارجي")
+    audit(user["id"], "case.consent", f"case:{case_id}", str(body.external_ai))
     return {"ok": True}
 
 

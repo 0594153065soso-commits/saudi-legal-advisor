@@ -96,7 +96,9 @@ def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
         else:
             user_facts.append({"text": f"{a['question']} — {a['answer']}", "kind": "user_statement"})
     for f in files:
-        label = "معلومة مستخرجة من مستند" + ("" if f["user_confirmed_text"] else " (لم يؤكدها المستخدم بعد)")
+        if not f["user_confirmed_text"]:
+            continue  # النص غير المؤكد لا يدخل الاستدلال إطلاقاً
+        label = "معلومة مستخرجة من مستند أكدتَ نصه"
         for t in extract_doc_facts(f["text"]):
             doc_facts.append({"text": t, "kind": "document", "source": f["filename"], "note": label})
     # التعارض: المستخدم ينفي وجود عقد بينما رفع مستنداً يبدو عقداً
@@ -109,7 +111,7 @@ def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
     for qd in questions_for(case_domains(case)):
         if qd["key"] not in {a["question_key"] for a in answers} and not re.search(qd["detect"], case["description"]):
             missing.append({"text": qd["q"], "kind": "missing"})
-    if not any(f for f in files):
+    if not any(f["user_confirmed_text"] for f in files):
         assumptions.append({"text": "لم تُرفع مستندات؛ التحليل مبني على روايتك فقط، ولا تُعد رواية أحد الأطراف حقيقة مثبتة.", "kind": "assumption"})
     return {"user": user_facts, "documents": doc_facts, "official": [], "assumptions": assumptions,
             "missing": list({m["text"]: m for m in missing}.values()), "conflicts": conflicts}
@@ -125,10 +127,16 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
     if aid not in allowed:
         return None, "المقطع لم يكن ضمن المقاطع المسترجعة"
     row = q1("""SELECT a.id, a.article_no, a.label, a.text, a.version_id, d.id AS document_id, d.title, d.issuer, d.official_url,
-                       d.legal_status, d.last_verified_at, d.is_demo, d.doc_type, d.is_enabled, d.current_version_id, v.review_status, v.version_no
-                FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id WHERE a.id=?""", (aid,))
+                       d.legal_status, d.last_verified_at, d.last_internal_review_at, d.is_demo, d.doc_type, d.is_enabled, d.current_version_id,
+                       v.review_status, v.version_no, s.name_ar AS source_name
+                FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
+                LEFT JOIN sources s ON s.id=d.source_id WHERE a.id=?""", (aid,))
     if not row:
         return None, "المادة غير موجودة"
+    eligible = q1(f"""SELECT 1 FROM articles a JOIN documents d ON d.id=a.document_id LEFT JOIN sources s ON s.id=d.source_id
+                      WHERE a.id=? AND {library.eligibility_clause()}""", (aid,))
+    if not eligible:
+        return None, "الوثيقة غير مؤهلة للاستشهاد (مصدر غير نشط أو حالة نظامية غير موثقة أو موقوفة)"
     if row["review_status"] != "approved" or row["version_id"] != row["current_version_id"] or not row["is_enabled"]:
         return None, "الوثيقة غير معتمدة أو ليست الإصدار الحالي"
     if row["legal_status"] in ("draft", "repealed", "expired") or row["doc_type"] == "draft":
@@ -141,31 +149,71 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         "document_title": row["title"], "issuer": row["issuer"], "article_label": row["label"], "article_no": row["article_no"],
         "quote": quote, "official_url": row["official_url"], "legal_status": row["legal_status"],
         "legal_status_ar": library.LEGAL_STATUS[row["legal_status"]], "last_verified_at": row["last_verified_at"],
+        "last_internal_review_at": row["last_internal_review_at"], "source_name": row["source_name"],
         "is_demo": bool(row["is_demo"]),
     }, None
 
 
+NEG_WORDS = {"لا", "ولا", "فلا", "ليس", "ليست", "غير", "لم", "لن", "عدم", "يحظر", "يمنع", "ممنوع", "يجوز_لا"}
+
+
+def _polarity(text: str) -> bool:
+    return bool(set(arabic.normalize(text).split()) & NEG_WORDS)
+
+
+def _numbers(text: str) -> set[str]:
+    return set(re.findall(r"\d+", text.translate(arabic.ARABIC_DIGITS)))
+
+
+def claim_support(claim: str, quote: str) -> tuple[str, str]:
+    """يقيّم هل يدعم الاقتباسُ الادعاءَ نفسه (لا مجرد وجود الاقتباس في المادة).
+    يعيد (supported|partial|unsupported, السبب). لا يُعرض إلا المدعوم."""
+    ct = set(arabic.tokens(claim))
+    qt = set(arabic.tokens(quote))
+    if not ct:
+        return "unsupported", "ادعاء فارغ"
+    if _polarity(claim) != _polarity(quote):
+        return "unsupported", "النفي أو الحظر في الادعاء لا يطابق النص"
+    if not _numbers(claim) <= _numbers(quote):
+        return "unsupported", "أرقام أو مدد في الادعاء غير موجودة في النص"
+    cover = len(ct & qt) / len(ct)
+    if cover >= 0.75:
+        return "supported", ""
+    if cover >= 0.5:
+        return "partial", "الاقتباس يدعم الادعاء جزئياً فقط"
+    return "unsupported", "الاقتباس لا يدعم مضمون الادعاء"
+
+
 def _verify_items(items: list[dict], allowed: dict, rejected: list) -> list[dict]:
+    """كل ادعاء ذري يجب أن يحمل استشهاداً صالحاً يدعم مضمونه. سجل الرفض لا يحفظ نص الادعاء (قد يحوي وقائع المستخدم)."""
     out = []
     for it in items or []:
         good = []
+        text = str(it.get("text", ""))
         for c in it.get("citations", []):
             v, why = verify_citation(c, allowed)
             if v:
-                good.append(v)
+                level, reason = claim_support(text, v["quote"])
+                if level == "supported":
+                    good.append(v)
+                else:
+                    rejected.append({"article_id": v["article_id"], "reason": reason, "support": level})
             else:
-                rejected.append({"claim": it.get("text", "")[:200], "article_id": c.get("article_id"), "reason": why})
-        if good:  # كل ادعاء قانوني بلا استشهاد صالح يُحذف
-            out.append({"text": it["text"], "citations": good})
+                rejected.append({"article_id": c.get("article_id"), "reason": why, "support": "invalid_citation"})
+        if good:  # كل ادعاء قانوني بلا استشهاد صالح وداعم يُحذف
+            out.append({"text": text, "citations": good, "support": "supported", "support_ar": "مدعوم بالنص المقتبس"})
     return out
 
 
 # ------------------------------------------------------------------ التحليل الكامل
 def run_analysis(case: dict, user: dict) -> dict:
     answers = rows(q("SELECT question_key, question, answer FROM case_answers WHERE case_id=? ORDER BY id", (case["id"],)))
-    files = load_case_files(case["id"], user["id"])
+    all_files = load_case_files(case["id"], user["id"])
+    files = [f for f in all_files if f["user_confirmed_text"]]
+    pending_files = [f["filename"] for f in all_files if not f["user_confirmed_text"]]
     domains = case_domains(case)
     facts = build_facts(case, answers, files)
+    facts["pending_documents"] = pending_files
     answers_text = " ".join(a["answer"] for a in answers if not UNKNOWN_RX.search(a["answer"]))
     query_text = case["description"] + " " + answers_text
     injection = arabic.detect_injection(query_text) or any(arabic.detect_injection(f["text"]) for f in files)
@@ -176,12 +224,21 @@ def run_analysis(case: dict, user: dict) -> dict:
     retrieved = [r for r in retrieved if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة"]
     qtok = set(arabic.tokens(query_text, expand=True))
     provider = get_provider()
+    consent_notice = None
+    if getattr(provider, "external", False) and not case.get("external_ai_consent"):
+        # لا نرسل وصف القضية أو الإجابات لمزود خارجي دون موافقة صريحة مستقلة على هذه القضية
+        from .llm import ExtractiveProvider
+        provider = ExtractiveProvider()
+        consent_notice = ("لم توافق على إرسال بيانات هذه القضية إلى مزود الذكاء الاصطناعي الخارجي، "
+                          "لذلك أُجري التحليل داخل المنصة بالطريقة الاستخراجية فقط.")
     rejected: list = []
     result: dict = {
         "domains": [{"code": d, "name_ar": _domain_name(d)} for d in domains],
         "facts": facts, "flags": {"prompt_injection_detected": injection, "prediction_requested": prediction, "urgent": urgent},
         "model": provider.name, "disclaimer": DISCLAIMER,
     }
+    if consent_notice:
+        result["external_ai_notice"] = consent_notice
 
     if not retrieved:
         result.update(_insufficient(case, domains, facts))
@@ -197,6 +254,8 @@ def run_analysis(case: dict, user: dict) -> dict:
         provider = ExtractiveProvider()
         gen = provider.generate(bundle)
         result["model"] = provider.name + " (بديل بعد تعذر المزود)"
+        result["fallback_notice"] = ("تعذر الوصول إلى مزود التحليل المتقدم، فأُجري التحليل بالطريقة الاستخراجية داخل المنصة. "
+                                     "المخرجات هنا مقتطفات من النصوص وليست تحليلاً من نموذج لغوي.")
     allowed = {r["id"]: r for r in retrieved}
 
     legal_texts = []
@@ -204,10 +263,17 @@ def run_analysis(case: dict, user: dict) -> dict:
         v, why = verify_citation({"article_id": lt.get("article_id"), "quote": lt.get("quote")}, allowed)
         if v:
             full = q1("SELECT text FROM articles WHERE id=?", (v["article_id"],))["text"]
-            v.update({"full_text": full, "explanation": lt.get("explanation", ""), "explanation_note": "شرح مبسط مولّد آلياً — ليس نصاً رسمياً"})
+            expl = str(lt.get("explanation", ""))
+            if gen.get("explanation_kind") != "relevance" and expl:
+                # الشرح المولد ادعاء تفسيري: يجب أن يدعمه نص المادة، وإلا لا يُعرض
+                level, reason = claim_support(expl, full)
+                if level != "supported":
+                    rejected.append({"article_id": v["article_id"], "reason": "شرح غير مدعوم: " + reason, "support": level})
+                    expl = "لم يجتز الشرح الآلي التحقق، لذلك لم نعرضه. اعتمد على النص المقتبس أعلاه."
+            v.update({"full_text": full, "explanation": expl, "explanation_note": "تفسير المنصة — تلخيص آلي غير ملزم وليس نصاً رسمياً"})
             legal_texts.append(v)
         else:
-            rejected.append({"claim": "نص نظامي", "article_id": lt.get("article_id"), "reason": why})
+            rejected.append({"article_id": lt.get("article_id"), "reason": why, "support": "invalid_citation"})
     pos = gen.get("positions", {})
     positions = {k: _verify_items(pos.get(k, []), allowed, rejected) for k in ("user_rights", "user_obligations", "other_rights", "other_obligations")}
 

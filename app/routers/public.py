@@ -2,6 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from .. import library
+from ..config import settings
+from ..llm import external_ai_info
 from ..db import q, q1, rows
 from ..security import optional_user, rate_limit, require
 from .common import check_and_count
@@ -14,6 +16,8 @@ def meta():
     return {
         "doc_types": library.DOC_TYPES, "legal_status": library.LEGAL_STATUS, "review_status": library.REVIEW_STATUS,
         "demo_documents": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=1")["n"],
+        "external_ai": external_ai_info(),
+        "strict_sources": settings.strict_sources,
         "official_documents": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=0 AND current_version_id IS NOT NULL AND org_id IS NULL")["n"],
     }
 
@@ -92,6 +96,8 @@ def list_documents(domain: str | None = None, doc_type: str | None = None, user=
 def _can_view_doc(d: dict, user: dict | None) -> bool:
     if d["org_id"] and (not user or user.get("org_id") != d["org_id"]):
         return False
+    if not d["is_enabled"] and not library.is_staff(user):
+        return False
     if not d["current_version_id"]:
         return bool(user) and user["role"] in ("admin", "reviewer", "content_manager")
     return True
@@ -126,10 +132,9 @@ def doc_diff(doc_id: int, old: int, new: int, user=Depends(optional_user)):
 
 @router.get("/library/articles/{article_id}")
 def get_article(article_id: int, user=Depends(optional_user)):
-    a = q1("SELECT a.*, d.org_id, d.current_version_id FROM articles a JOIN documents d ON d.id=a.document_id WHERE a.id=?", (article_id,))
-    if not a or (a["org_id"] and (not user or user.get("org_id") != a["org_id"])):
+    a = library.article_for_viewer(article_id, user)
+    if not a:
         raise HTTPException(404, "المادة غير موجودة")
-    a = dict(a)
     a["neighbours"] = library.neighbours(a)
     return a
 
@@ -171,8 +176,8 @@ class CompareIn(BaseModel):
 def compare_texts(body: CompareIn, user=Depends(require("compare.use"))):
     def get(aid, txt):
         if aid:
-            a = q1("SELECT a.text, d.org_id, d.current_version_id, a.version_id FROM articles a JOIN documents d ON d.id=a.document_id WHERE a.id=?", (aid,))
-            if not a or (a["org_id"] and a["org_id"] != user.get("org_id")):
+            a = library.article_for_viewer(aid, user)  # سياسة العرض نفسها: لا مواد غير معتمدة
+            if not a:
                 raise HTTPException(404, "المادة غير موجودة")
             return a["text"]
         return (txt or "")[:50000]

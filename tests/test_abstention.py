@@ -39,7 +39,9 @@ def test_contradictory_facts_flagged(client, user):
     h, _ = user
     cid = new_case(client, h, "الشركة فصلتني من العمل ولم تدفع الأجر المتأخر لي", answers={"contract": "لا يوجد عقد"})
     files = {"file": ("contract.txt", "عقد عمل بين الطرفين بتاريخ 2023/01/05 والأجر 5000 ريال".encode(), "text/plain")}
-    assert client.post(f"/api/cases/{cid}/files", files=files, headers=h).status_code == 200
+    up = client.post(f"/api/cases/{cid}/files", files=files, headers=h)
+    assert up.status_code == 200
+    assert client.post(f"/api/files/{up.json()['id']}/confirm", json={}, headers=h).status_code == 200
     res = analyze(client, h, cid)
     assert res["facts"]["conflicts"], "يجب كشف التعارض بين الرواية والمستند"
     assert res["assessment"]["code"] == "risks"

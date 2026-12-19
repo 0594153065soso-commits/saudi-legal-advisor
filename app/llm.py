@@ -4,6 +4,7 @@
 ويعيد هيكلاً منظماً تُربط فيه كل نتيجة قانونية بمعرفات مقاطع واقتباسات. ثم يمر الناتج على
 مرحلة تحقق مستقلة (citations.verify) قبل العرض، أياً كان المزود.
 """
+import html
 import json
 import re
 from typing import Protocol
@@ -67,6 +68,7 @@ class ExtractiveProvider:
     يعمل دون مفاتيح API، ولا يمكنه الاختلاق لأنه لا ينتج نصاً قانونياً من عنده."""
 
     name = "extractive-v1"
+    external = False
 
     def generate(self, bundle: dict) -> dict:
         qtok = set(bundle["query_tokens"])
@@ -102,6 +104,7 @@ class ExtractiveProvider:
                 "other_rights": rights_other[:4], "other_obligations": oblig_other[:5],
             },
             "model": self.name,
+            "explanation_kind": "relevance",  # ملاحظة صلة بالمصطلحات، لا تفسير قانوني
         }
 
 
@@ -121,6 +124,9 @@ SYSTEM_PROMPT = """أنت محلل معلومات قانونية سعودية د
 class AnthropicProvider:
     """مزود Claude عبر واجهة Anthropic الرسمية. لا تُرسل المستندات إلا بموافقة المستخدم، وتُخفى البيانات الشخصية قبل الإرسال."""
 
+    external = True
+    display_name = "Anthropic (Claude)"
+
     def __init__(self, api_key: str, model: str):
         import anthropic
         self.client = anthropic.Anthropic(api_key=api_key)
@@ -128,13 +134,15 @@ class AnthropicProvider:
         self.name = f"anthropic:{model}"
 
     def generate(self, bundle: dict) -> dict:
+        esc = lambda x: html.escape(str(x), quote=True)  # يمنع النصوص من إغلاق الوسوم أو حقن وسوم جديدة
         passages = "\n".join(
-            f'<passage article_id="{p["id"]}" title="{p["title"]}" label="{p["label"]}">{p["text"]}</passage>' for p in bundle["passages"]
+            f'<passage article_id="{int(p["id"])}" title="{esc(p["title"])}" label="{esc(p["label"])}">{esc(p["text"])}</passage>'
+            for p in bundle["passages"]
         )
         user = (
             f"<passages>\n{passages}\n</passages>\n"
-            f"<case_facts>{arabic.mask_pii(bundle['facts_text'])}</case_facts>\n"
-            f"<domains>{', '.join(bundle['domains'])}</domains>\nأعد JSON فقط."
+            f"<case_facts>{esc(arabic.mask_pii(bundle['facts_text']))}</case_facts>\n"
+            f"<domains>{esc(', '.join(bundle['domains']))}</domains>\nأعد JSON فقط."
         )
         msg = self.client.messages.create(
             model=self.model, max_tokens=4000, system=SYSTEM_PROMPT,
@@ -147,6 +155,32 @@ class AnthropicProvider:
         data.setdefault("positions", {})
         data["model"] = self.name
         return data
+
+
+def external_ai_info() -> dict:
+    """ما يُعرض للمستخدم قبل الموافقة على الإرسال الخارجي."""
+    enabled = settings.llm_provider == "anthropic" and bool(settings.anthropic_api_key)
+    return {
+        "enabled": enabled,
+        "provider": "Anthropic (Claude)" if enabled else None,
+        "model": settings.anthropic_model if enabled else None,
+        "data_sent": "وصف القضية وإجاباتك بعد إخفاء الأنماط الشخصية الشائعة، والمقاطع النظامية المسترجعة. لا تُرسل المستندات.",
+        "purpose": "توليد تحليل منظم مرتبط بالمقاطع المسترجعة، ثم يمر على التحقق داخل المنصة.",
+        "retention": "تخضع لسياسة المزود للاحتفاظ بالبيانات عبر الواجهة البرمجية؛ لا تُستخدم بياناتك لتدريب النماذج من جهتنا.",
+        "location": "خوادم المزود خارج المملكة على الأرجح؛ يجب مراجعة ذلك نظامياً قبل الإطلاق.",
+    }
+
+
+def check_model_ready() -> dict:
+    """فحص جاهزية: يتحقق من أن معرّف النموذج المضبوط صالح لدى المزود (يتطلب مفتاحاً)."""
+    if not settings.anthropic_api_key:
+        return {"ok": None, "detail": "لا يوجد مفتاح API؛ لم يُفحص النموذج"}
+    try:
+        import anthropic
+        m = anthropic.Anthropic(api_key=settings.anthropic_api_key).models.retrieve(settings.anthropic_model)
+        return {"ok": True, "model": m.id}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": f"{type(e).__name__}: {e}"[:300]}
 
 
 def get_provider() -> Provider:

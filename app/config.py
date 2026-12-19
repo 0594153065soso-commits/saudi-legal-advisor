@@ -27,12 +27,17 @@ class Settings:
     seed_demo_data: bool = field(default_factory=lambda: _env("SEED_DEMO_DATA", "true").lower() == "true")
     admin_email: str | None = field(default_factory=lambda: _env("ADMIN_EMAIL"))
     admin_password: str | None = field(default_factory=lambda: _env("ADMIN_PASSWORD"))
+    # الوضع الصارم: لا تُستخدم في الإجابات إلا وثائق لها مصدر رسمي نشط وحالة نظامية موثقة. إلزامي في الإنتاج.
+    strict_sources: bool = field(default_factory=lambda: _env("STRICT_SOURCES", "false").lower() == "true")
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):
         if self.env == "production":
             if len(self.jwt_secret) < 32 or not self.file_encryption_key:
                 raise RuntimeError("JWT_SECRET (32+ حرفاً) و FILE_ENCRYPTION_KEY مطلوبة في بيئة الإنتاج")
+        if self.env == "production":
+            self.strict_sources = True
+            self.seed_demo_data = False  # لا بيانات تجريبية في الإنتاج
         if not self.jwt_secret:
             # مفتاح مؤقت لكل تشغيل في التطوير فقط
             self.jwt_secret = secrets.token_urlsafe(48)
