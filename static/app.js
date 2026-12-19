@@ -351,7 +351,8 @@ async function pageCase(id) {
       try { const r = await api(`/cases/${id}/analyze`, { method: "POST" }); location.hash = `#/analysis/${r.analysis_id}`; }
       catch (ex) { analyzeBox.append(errorBox(ex)); e.target.disabled = false; e.target.textContent = "حلّل مشكلتي"; }
     } }, "حلّل مشكلتي"),
-    c.analyses.length ? h("div", {}, h("h3", {}, "تحليلات سابقة"), h("ul", {}, c.analyses.map((a) => h("li", {}, h("a", { href: `#/analysis/${a.id}` }, "تحليل ", fmtDate(a.created_at)))))) : null,
+    c.analyses.length ? h("div", {}, h("h3", {}, "تحليلات سابقة"), h("ul", {}, c.analyses.map((a) => h("li", {}, h("a", { href: `#/analysis/${a.id}` }, "تحليل ", fmtDate(a.created_at)), " — ",
+      h("span", { class: "small muted" }, "بصفة: ", a.role_label || "غير محددة"))))) : null,
   );
 
   render(
@@ -489,6 +490,9 @@ async function pageAnalysis(id) {
       h("p", { class: "muted small no-print" }, h("a", { href: `#/case/${a.case_id}` }, "العودة للقضية")),
       h("h1", {}, "تقرير تحليل: ", a.title),
       h("p", { class: "muted small" }, "تاريخ التحليل: ", fmtDate(a.created_at), a.lawyer_approved ? " · معتمد من محامٍ" : ""),
+      h("p", {}, "بُني هذا التحليل على صفتك: ", h("strong", {}, a.role_label || "غير محددة")),
+      a.role_changed_since ? h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "),
+        "صفتك في القضية الآن «", a.current_role_label || "غير محددة", "»، وهذا التحليل بُني على صفة مختلفة. لا تعتمد عليه، وأعد التحليل من صفحة القضية.") : null,
       h("div", { class: "row no-print" },
         h("button", { class: "btn", onclick: () => window.print() }, "طباعة / حفظ PDF"),
         h("button", { class: "btn ghost", onclick: async () => {

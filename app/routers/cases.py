@@ -69,7 +69,10 @@ def get_case(case_id: int, user=Depends(current_user)):
     out = _case_out(c)
     out["answers"] = rows(q("SELECT id, question_key, question, answer, created_at FROM case_answers WHERE case_id=? ORDER BY id", (case_id,)))
     out["files"] = rows(q("SELECT id, filename, mime, size_bytes, extraction_method, user_confirmed_text, external_processing_consent, retention_until, created_at FROM user_files WHERE case_id=? AND owner_id=?", (case_id, user["id"])))
-    out["analyses"] = rows(q("SELECT id, assessment, created_at, lawyer_notes FROM analyses WHERE case_id=? ORDER BY id DESC", (case_id,)))
+    out["analyses"] = []
+    for a in rows(q("SELECT id, assessment, created_at, lawyer_notes, result_json FROM analyses WHERE case_id=? ORDER BY id DESC", (case_id,))):
+        a["role_label"] = _analysis_role_label(json.loads(a.pop("result_json")))
+        out["analyses"].append(a)
     out["events"] = rows(q("SELECT kind, note, created_at FROM case_events WHERE case_id=? ORDER BY id", (case_id,)))
     out["next_question"] = analysis.next_question(c)
     return out
@@ -246,6 +249,12 @@ def analyze(case_id: int, user=Depends(current_user)):
     return result
 
 
+def _analysis_role_label(result: dict) -> str | None:
+    """الصفة التي بُني عليها تحليل محفوظ (None = بُني دون صفة محددة)."""
+    p = result.get("parties") or {}
+    return p.get("user_label") if p.get("role_known") else None
+
+
 def _own_analysis(aid: int, user: dict) -> dict:
     a = q1("SELECT a.*, c.title, c.description FROM analyses a JOIN cases c ON c.id=a.case_id WHERE a.id=? AND a.owner_id=?", (aid, user["id"]))
     if not a:
@@ -256,8 +265,14 @@ def _own_analysis(aid: int, user: dict) -> dict:
 @router.get("/analyses/{aid}")
 def get_analysis(aid: int, user=Depends(current_user)):
     a = _own_analysis(aid, user)
+    result = json.loads(a["result_json"])
+    case = dict(q1("SELECT * FROM cases WHERE id=?", (a["case_id"],)))
+    dom = (analysis.case_domains(case) or [None])[0]
+    current = role_label(dom, analysis.case_role(case))
+    based_on = _analysis_role_label(result)
     return {"id": a["id"], "case_id": a["case_id"], "title": a["title"], "description": a["description"], "created_at": a["created_at"],
-            "lawyer_notes": a["lawyer_notes"], "lawyer_approved": bool(a["lawyer_approved_by"]), "result": json.loads(a["result_json"])}
+            "lawyer_notes": a["lawyer_notes"], "lawyer_approved": bool(a["lawyer_approved_by"]), "result": result,
+            "role_label": based_on, "current_role_label": current, "role_changed_since": based_on != current}
 
 
 @router.get("/reports")

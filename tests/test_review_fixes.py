@@ -123,7 +123,9 @@ def test_44_contradicting_claim_with_valid_quote_rejected(client, user, monkeypa
 
 def test_44_claim_support_levels():
     q = "يحق للعامل عند إنهاء العقد دون سبب مشروع المطالبة بالتعويض عن الضرر الذي لحقه."
-    assert analysis.claim_support("يحق للعامل المطالبة بالتعويض عن الضرر عند إنهاء العقد دون سبب مشروع", q)[0] == "supported"
+    # إعادة الصياغة لم تعد تُقبل «مدعومة» مهما ارتفع التشابه (مراجعة الإصدار الرابع): تُصنف غير متحققة آلياً
+    assert analysis.claim_support("يحق للعامل المطالبة بالتعويض عن الضرر عند إنهاء العقد دون سبب مشروع", q)[0] == "unverified"
+    assert analysis.claim_support(q, q)[0] == "supported"
     assert analysis.claim_support("لا يحق للعامل المطالبة بالتعويض", q)[0] == "unsupported"
     assert "أرقام" in analysis.claim_support("يحق للعامل عند إنهاء العقد دون سبب مشروع المطالبة بالتعويض خلال 30 يوما", q)[1]
     assert analysis.claim_support("يستحق العامل بدل سكن وسيارة وتذاكر سفر سنوية", q)[0] == "unsupported"

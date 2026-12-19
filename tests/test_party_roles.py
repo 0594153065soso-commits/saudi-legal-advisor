@@ -142,7 +142,7 @@ def test_provider_misattributing_party_is_rejected(client, user, monkeypatch):
 
         def generate(self, bundle):
             p = next(x for x in bundle["passages"] if "يستحق العامل مكافأة نهاية الخدمة" in x["text"])
-            quote = "يستحق العامل مكافأة نهاية الخدمة عند انتهاء علاقة العمل"
+            quote = "يستحق العامل مكافأة نهاية الخدمة عند انتهاء علاقة العمل، وتحسب بحسب مدة الخدمة والأجر الأخير"
             return {"legal_texts": [{"article_id": p["id"], "quote": quote, "explanation": ""}],
                     "claims": [{"party": "employer", "kind": "right", "text": quote, "citations": [{"article_id": p["id"], "quote": quote}]},
                                {"party": "worker", "kind": "obligation", "text": quote, "citations": [{"article_id": p["id"], "quote": quote}]},
@@ -163,7 +163,7 @@ def test_legacy_positions_without_role_are_not_assigned(client, user, monkeypatc
 
         def generate(self, bundle):
             p = next(x for x in bundle["passages"] if "يستحق العامل مكافأة" in x["text"])
-            q = "يستحق العامل مكافأة نهاية الخدمة عند انتهاء علاقة العمل"
+            q = "يستحق العامل مكافأة نهاية الخدمة عند انتهاء علاقة العمل، وتحسب بحسب مدة الخدمة والأجر الأخير"
             return {"legal_texts": [{"article_id": p["id"], "quote": q, "explanation": ""}],
                     "positions": {"user_rights": [{"text": q, "citations": [{"article_id": p["id"], "quote": q}]}]}}
     monkeypatch.setattr(analysis, "get_provider", lambda: Legacy())

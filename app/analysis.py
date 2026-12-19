@@ -8,7 +8,7 @@ from .config import settings
 from .db import q, q1, rows, tx
 from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
                         questions_for, role_label, role_options)
-from .llm import CONDITION_RX, attributions, get_provider
+from .llm import CONDITION_RX, _term_alts, attributions, clauses, get_provider
 
 INSUFFICIENT_MSG = "لم نعثر في المصادر المعتمدة المتاحة لدينا على سند كافٍ للإجابة."
 DISCLAIMER = ("النتيجة معلومات قانونية عامة مبنية على المصادر والوقائع المتاحة، وليست تمثيلاً قانونياً أو ضماناً "
@@ -204,13 +204,34 @@ def _conditions(text: str) -> set[str]:
     return {m.strip() for m in CONDITION_RX.findall(" " + arabic.normalize(text) + " ")}
 
 
+def _canon(text: str) -> list[str]:
+    """النص مطبعاً كلمات مرتبة، دون واو العطف في أوله وعلامات الترقيم."""
+    words = arabic.normalize(text).split()
+    if words and words[0].startswith("و") and len(words[0]) > 2:
+        words[0] = words[0][1:]
+    return words
+
+
+def _party_mentions(text: str, domain: str | None) -> list[str]:
+    """تسلسل كل الأطراف المذكورة في النص بترتيبها، في الحكم وفي شرطه وفي متعلقاته («أجر العامل»)."""
+    if not domain or domain not in ROLES:
+        return []
+    n = " " + arabic.normalize(text) + " "
+    hits = []
+    for code, alt in _term_alts(domain).items():
+        for m in re.finditer(r"(?<!\S)(?:و?(?:ال|لل|ل|بال|ب)?)" + alt, n):
+            hits.append((m.start(), code))
+    return [c for _, c in sorted(hits)]
+
+
 def claim_support(claim: str, quote: str, domain: str | None = None) -> tuple[str, str]:
-    """يقيّم هل يدعم الاقتباسُ الادعاءَ نفسه. التشابه اللفظي وحده لا يكفي: نشترط أيضاً تطابق النفي والأرقام،
-    وعدم إسقاط شرط أو قيد في النص، وعدم نسبة الحكم لطرف غير الذي يذكره النص أو تغيير نوعه (حق/التزام).
-    يعيد (supported|partial|unsupported, السبب). لا يُعرض إلا المدعوم."""
-    ct = set(arabic.tokens(claim))
-    qt = set(arabic.tokens(quote))
-    if not ct:
+    """هل يدعم الاقتباسُ الادعاءَ نفسه؟ تحقق محافظ: التشابه اللفظي لا يكفي أبداً.
+    - supported: الادعاء هو نص الاقتباس نفسه (بعد التطبيع)، فلا يمكن أن يتغير طرف أو شرط أو وسيلة أو مدة.
+    - unsupported: تناقض مرصود (نفي، أرقام، طرف الحكم أو نوعه، شرط محذوف، طرف آخر داخل الشرط).
+    - unverified: صياغة مختلفة لا يمكن التحقق آلياً من أن معناها لم يتغير؛ لا تُعرض كادعاء مدعوم.
+    يعيد (المستوى، السبب)."""
+    cw, qw = _canon(claim), _canon(quote)
+    if not cw:
         return "unsupported", "ادعاء فارغ"
     if _polarity(claim) != _polarity(quote):
         return "unsupported", "النفي أو الحظر في الادعاء لا يطابق النص"
@@ -220,17 +241,32 @@ def claim_support(claim: str, quote: str, domain: str | None = None) -> tuple[st
         ca, qa = attributions(claim, domain), attributions(quote, domain)
         if ca and not set(ca) <= set(qa):
             return "unsupported", "الادعاء ينسب الحكم لطرف أو بنوع (حق/التزام) لا يذكره النص"
+        if _party_mentions(claim, domain) != _party_mentions(quote, domain):
+            return "unsupported", "الادعاء يغير طرفاً مذكوراً في النص (في الحكم أو في شرطه أو فيمن يتعلق به الحكم)"
     if _conditions(quote) - _conditions(claim):
         return "unsupported", "النص مقيد بشرط أو قيد لم يذكره الادعاء"
-    cover = len(ct & qt) / len(ct)
-    if cover >= 0.75:
+    if cw == qw:
         return "supported", ""
-    if cover >= 0.5:
-        return "partial", "الاقتباس يدعم الادعاء جزئياً فقط"
-    return "unsupported", "الاقتباس لا يدعم مضمون الادعاء"
+    added = [w for w in cw if w not in qw]
+    dropped = [w for w in qw if w not in cw]
+    if added:
+        return "unverified", "الادعاء يضيف أو يستبدل ألفاظاً غير موجودة في النص (" + "، ".join(added[:4]) + ")؛ قد يتغير المعنى"
+    if dropped:
+        return "unverified", "الادعاء يحذف ألفاظاً من النص قد تكون قيداً (" + "، ".join(dropped[:4]) + ")"
+    return "unverified", "الادعاء يعيد ترتيب ألفاظ النص؛ لا يمكن التحقق آلياً من أن المعنى لم يتغير"
 
 
-SUPPORT_AR = "يطابق ألفاظ النص المقتبس وطرفه ونوع الحكم وشروطه — تحقق آلي وليس رأياً قانونياً معتمداً"
+def quote_is_whole_ruling(quote: str, article_text: str) -> bool:
+    """الاقتباس يجب أن يكون جملة كاملة أو حكماً كاملاً من المادة، لا مقطعاً يُسقط شرط الحكم أو قيده."""
+    q = " ".join(_canon(quote))
+    for sent in re.split(r"(?<=[.؛:])\s+|\n+", article_text):
+        units = [sent] + clauses(sent)
+        if any(" ".join(_canon(u)) == q for u in units):
+            return True
+    return False
+
+
+SUPPORT_AR = "منقول حرفياً من حكم كامل في النص بطرفه وشروطه — تحقق آلي وليس رأياً قانونياً معتمداً"
 
 
 def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: str | None) -> list[dict]:
@@ -248,6 +284,11 @@ def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: st
             v, why = verify_citation(c, allowed)
             if not v:
                 rejected.append({"article_id": c.get("article_id"), "reason": why, "support": "invalid_citation"})
+                continue
+            full = q1("SELECT text FROM articles WHERE id=?", (v["article_id"],))["text"]
+            if not quote_is_whole_ruling(v["quote"], full):
+                rejected.append({"article_id": v["article_id"], "support": "truncated_quote",
+                                 "reason": "الاقتباس مقتطع من حكم أطول وقد يُسقط شرطه أو قيده"})
                 continue
             level, reason = claim_support(text, v["quote"], domain)
             if level != "supported":
