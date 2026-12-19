@@ -9,6 +9,7 @@ from .. import analysis, arabic
 from .. import files as filesvc
 from ..config import settings
 from ..db import q, q1, rows, tx
+from ..knowledge import ROLE_QUESTION, ROLE_UNKNOWN, detect_stated_role, role_label, role_options
 from ..security import audit, current_user, decrypt, has_perm, rate_limit, require
 from .common import check_and_count, own_case
 
@@ -38,13 +39,22 @@ def create_case(body: CaseIn, user=Depends(require("case.own"))):
                         (user["id"], user.get("org_id"), title, desc, body.domain, json.dumps(detected, ensure_ascii=False)))
     _event(cur.lastrowid, "created", "تم إنشاء القضية")
     case = dict(q1("SELECT * FROM cases WHERE id=?", (cur.lastrowid,)))
+    doms = analysis.case_domains(case)
+    stated = detect_stated_role(desc, doms[0] if doms else None)
+    if stated:  # صفة مذكورة صراحة بضمير المتكلم («أنا المستأجر»)؛ تظهر للمستخدم ويمكنه تغييرها
+        with tx() as c:
+            c.execute("UPDATE cases SET user_role=?, user_role_source='stated' WHERE id=?", (stated, case["id"]))
+        case = dict(q1("SELECT * FROM cases WHERE id=?", (case["id"],)))
     return {"case": _case_out(case), "detected_domains": detected, "next_question": analysis.next_question(case),
             "pii_masked": desc != body.description.strip()}
 
 
 def _case_out(c: dict) -> dict:
     c = dict(c)
+    dom = (analysis.case_domains(c) or [None])[0]
     c["detected_domains"] = json.loads(c["detected_domains"] or "[]")
+    c["role_options"] = role_options(dom)
+    c["user_role_label"] = role_label(dom, analysis.case_role(c))
     return c
 
 
@@ -76,6 +86,9 @@ def answer(case_id: int, body: AnswerIn, user=Depends(current_user)):
     nq = analysis.next_question(c)
     if not nq or nq["key"] != body.key:
         raise HTTPException(409, "هذا السؤال لم يعد مطلوباً؛ حدّث الصفحة")
+    if body.key == "role":
+        _save_role(c, body.answer.strip(), "answer", nq)
+        return {"next_question": analysis.next_question(c)}
     with tx() as cx:
         cx.execute("INSERT INTO case_answers(case_id, question_key, question, answer) VALUES (?,?,?,?)",
                    (case_id, body.key, nq["question"], arabic.mask_pii(body.answer.strip())))
@@ -83,10 +96,42 @@ def answer(case_id: int, body: AnswerIn, user=Depends(current_user)):
     return {"next_question": analysis.next_question(c)}
 
 
+def _save_role(c: dict, code: str, source: str, nq: dict | None = None):
+    doms = analysis.case_domains(c)
+    valid = {o["code"] for o in role_options(doms[0] if doms else None)}
+    if code in ("لا أعرف", "لا اعرف", ""):
+        code = ROLE_UNKNOWN
+    if code != ROLE_UNKNOWN and code not in valid:
+        raise HTTPException(400, "صفة غير معروفة لهذا المجال")
+    label = role_label(doms[0] if doms else None, code) or "غير ذلك / لا أعرف"
+    with tx() as cx:
+        cx.execute("UPDATE cases SET user_role=?, user_role_source=?, updated_at=datetime('now') WHERE id=?", (code, source, c["id"]))
+        cx.execute("DELETE FROM case_answers WHERE case_id=? AND question_key='role'", (c["id"],))
+        cx.execute("INSERT INTO case_answers(case_id, question_key, question, answer) VALUES (?,?,?,?)",
+                   (c["id"], "role", ROLE_QUESTION["q"], label))
+    _event(c["id"], "role", "صفة المستخدم في النزاع: " + label)
+
+
+class RoleIn(BaseModel):
+    role: str = Field(max_length=40)
+
+
+@router.post("/cases/{case_id}/role")
+def set_role(case_id: int, body: RoleIn, user=Depends(current_user)):
+    """تغيير صفة المستخدم في النزاع في أي وقت؛ يلزم إعادة التحليل بعدها."""
+    c = own_case(case_id, user)
+    _save_role(c, body.role, "changed")
+    c = dict(q1("SELECT * FROM cases WHERE id=?", (case_id,)))
+    return {"user_role": analysis.case_role(c), "role_options": role_options((analysis.case_domains(c) or [None])[0])}
+
+
 @router.post("/cases/{case_id}/skip-questions")
 def skip_questions(case_id: int, user=Depends(current_user)):
     c = own_case(case_id, user)
     while (nq := analysis.next_question(c)):
+        if nq["key"] == "role":
+            _save_role(c, ROLE_UNKNOWN, "answer")
+            continue
         with tx() as cx:
             cx.execute("INSERT INTO case_answers(case_id, question_key, question, answer) VALUES (?,?,?,?)", (case_id, nq["key"], nq["question"], "لا أعرف"))
     return {"ok": True}

@@ -6,8 +6,9 @@ import re
 from . import arabic, library
 from .config import settings
 from .db import q, q1, rows, tx
-from .knowledge import DOC_CHECKLIST, GENERIC_OPTIONS, PARTIES, URGENT_RX, questions_for
-from .llm import get_provider
+from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
+                        questions_for, role_label, role_options)
+from .llm import CONDITION_RX, attributions, get_provider
 
 INSUFFICIENT_MSG = "لم نعثر في المصادر المعتمدة المتاحة لدينا على سند كافٍ للإجابة."
 DISCLAIMER = ("النتيجة معلومات قانونية عامة مبنية على المصادر والوقائع المتاحة، وليست تمثيلاً قانونياً أو ضماناً "
@@ -19,10 +20,16 @@ ASSESSMENTS = {
     "risks": "توجد نقاط ضعف أو مخاطر قانونية.",
     "insufficient_info": "المعلومات غير كافية لتقييم الموقف.",
     "no_basis": "لا يظهر سند كافٍ في المكتبة المعتمدة.",
+    "role_unknown": "لم تحدد صفتك في النزاع، لذلك لا نقيّم موقفك. نعرض حقوق كل طرف والتزاماته كما وردت في النصوص.",
 }
 
 NEGATIVE_RX = re.compile(r"^\s*(لا|ما\s|ماعندي|ما عندي|لايوجد|لا يوجد|ليس|مافي|ما فيه|لم)")
 UNKNOWN_RX = re.compile(r"(لا اعرف|لا أعرف|ما ادري|ما أدري|مدري|غير متاكد|غير متأكد|تخطي|تخطّي)")
+
+
+def _is_negative(answer: str) -> bool:
+    """«لا يوجد» نفي، أما «لا أعرف» فمعلومة ناقصة وليست نفياً."""
+    return bool(NEGATIVE_RX.search(answer)) and not UNKNOWN_RX.search(answer)
 
 
 # ------------------------------------------------------------------ تصنيف المجال
@@ -50,14 +57,40 @@ def classify(text: str) -> list[dict]:
 
 # ------------------------------------------------------------------ أسئلة المتابعة
 def case_domains(case: dict) -> list[str]:
-    det = json.loads(case["detected_domains"] or "[]")
+    det = case["detected_domains"] or "[]"
+    det = json.loads(det) if isinstance(det, str) else det
     ds = [case["chosen_domain"]] if case.get("chosen_domain") else []
     ds += [d["code"] for d in det if d["code"] not in ds]
     return ds
 
 
+def case_role(case: dict) -> str | None:
+    """صفة المستخدم إن كانت معروفة وصالحة للمجال الأساسي للقضية، وإلا None. لا افتراض."""
+    doms = case_domains(case)
+    role = case.get("user_role")
+    if doms and role and role in ROLES.get(doms[0], {}):
+        return role
+    return None
+
+
+def role_question(case: dict) -> dict | None:
+    doms = case_domains(case)
+    if not doms or doms[0] not in ROLES or case_role(case):
+        return None
+    if case.get("user_role") == ROLE_UNKNOWN:
+        return None  # أجاب «لا أعرف / غير ذلك»؛ لا نكرر السؤال
+    return {"key": ROLE_QUESTION["key"], "question": ROLE_QUESTION["q"], "why": ROLE_QUESTION["why"],
+            "options": role_options(doms[0]) + [{"code": ROLE_UNKNOWN, "label": "غير ذلك / لا أعرف"}]}
+
+
 def next_question(case: dict, max_questions: int = 6) -> dict | None:
+    case = dict(q1("SELECT * FROM cases WHERE id=?", (case["id"],)) or case)  # الصفة قد تتغير بعد إنشاء الكائن
     answered = {r["question_key"] for r in q("SELECT question_key FROM case_answers WHERE case_id=?", (case["id"],))}
+    n_all = len(answered)
+    rq = role_question(case)
+    if rq and "role" not in answered:
+        return {**rq, "asked": 1}
+    answered.discard("role")
     if len(answered) >= max_questions:
         return None
     text = case["description"]
@@ -66,7 +99,7 @@ def next_question(case: dict, max_questions: int = 6) -> dict | None:
             continue
         if re.search(qd["detect"], text):
             continue  # المعلومة مذكورة في الوصف
-        return {"key": qd["key"], "question": qd["q"], "why": qd["why"], "asked": len(answered) + 1}
+        return {"key": qd["key"], "question": qd["q"], "why": qd["why"], "asked": n_all + 1}
     return None
 
 
@@ -103,7 +136,7 @@ def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
             doc_facts.append({"text": t, "kind": "document", "source": f["filename"], "note": label})
     # التعارض: المستخدم ينفي وجود عقد بينما رفع مستنداً يبدو عقداً
     for a in answers:
-        if a["question_key"] == "contract" and NEGATIVE_RX.search(a["answer"]):
+        if a["question_key"] == "contract" and _is_negative(a["answer"]):
             if any("عقد" in d["text"] for d in doc_facts):
                 conflicts.append({"text": "ذكرتَ أنه لا يوجد عقد، لكن أحد المستندات المرفوعة يتضمن عبارة تشير إلى عقد. يرجى التحقق.", "kind": "conflict"})
             else:
@@ -111,6 +144,8 @@ def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
     for qd in questions_for(case_domains(case)):
         if qd["key"] not in {a["question_key"] for a in answers} and not re.search(qd["detect"], case["description"]):
             missing.append({"text": qd["q"], "kind": "missing"})
+    if role_question(case) or (case_domains(case) and case_domains(case)[0] in ROLES and not case_role(case)):
+        missing.insert(0, {"text": "صفتك في النزاع (أي طرف أنت)", "kind": "missing"})
     if not any(f["user_confirmed_text"] for f in files):
         assumptions.append({"text": "لم تُرفع مستندات؛ التحليل مبني على روايتك فقط، ولا تُعد رواية أحد الأطراف حقيقة مثبتة.", "kind": "assumption"})
     return {"user": user_facts, "documents": doc_facts, "official": [], "assumptions": assumptions,
@@ -165,8 +200,13 @@ def _numbers(text: str) -> set[str]:
     return set(re.findall(r"\d+", text.translate(arabic.ARABIC_DIGITS)))
 
 
-def claim_support(claim: str, quote: str) -> tuple[str, str]:
-    """يقيّم هل يدعم الاقتباسُ الادعاءَ نفسه (لا مجرد وجود الاقتباس في المادة).
+def _conditions(text: str) -> set[str]:
+    return {m.strip() for m in CONDITION_RX.findall(" " + arabic.normalize(text) + " ")}
+
+
+def claim_support(claim: str, quote: str, domain: str | None = None) -> tuple[str, str]:
+    """يقيّم هل يدعم الاقتباسُ الادعاءَ نفسه. التشابه اللفظي وحده لا يكفي: نشترط أيضاً تطابق النفي والأرقام،
+    وعدم إسقاط شرط أو قيد في النص، وعدم نسبة الحكم لطرف غير الذي يذكره النص أو تغيير نوعه (حق/التزام).
     يعيد (supported|partial|unsupported, السبب). لا يُعرض إلا المدعوم."""
     ct = set(arabic.tokens(claim))
     qt = set(arabic.tokens(quote))
@@ -176,6 +216,12 @@ def claim_support(claim: str, quote: str) -> tuple[str, str]:
         return "unsupported", "النفي أو الحظر في الادعاء لا يطابق النص"
     if not _numbers(claim) <= _numbers(quote):
         return "unsupported", "أرقام أو مدد في الادعاء غير موجودة في النص"
+    if domain:
+        ca, qa = attributions(claim, domain), attributions(quote, domain)
+        if ca and not set(ca) <= set(qa):
+            return "unsupported", "الادعاء ينسب الحكم لطرف أو بنوع (حق/التزام) لا يذكره النص"
+    if _conditions(quote) - _conditions(claim):
+        return "unsupported", "النص مقيد بشرط أو قيد لم يذكره الادعاء"
     cover = len(ct & qt) / len(ct)
     if cover >= 0.75:
         return "supported", ""
@@ -184,24 +230,51 @@ def claim_support(claim: str, quote: str) -> tuple[str, str]:
     return "unsupported", "الاقتباس لا يدعم مضمون الادعاء"
 
 
-def _verify_items(items: list[dict], allowed: dict, rejected: list) -> list[dict]:
-    """كل ادعاء ذري يجب أن يحمل استشهاداً صالحاً يدعم مضمونه. سجل الرفض لا يحفظ نص الادعاء (قد يحوي وقائع المستخدم)."""
+SUPPORT_AR = "يطابق ألفاظ النص المقتبس وطرفه ونوع الحكم وشروطه — تحقق آلي وليس رأياً قانونياً معتمداً"
+
+
+def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: str | None) -> list[dict]:
+    """كل حق أو التزام يجب أن: يحمل استشهاداً صالحاً، يدعم الاقتباسُ مضمونه، ويذكر الاقتباس الطرفَ نفسه
+    ونوع الحكم نفسه صراحة. سجل الرفض لا يحفظ نص الادعاء (قد يحوي وقائع المستخدم)."""
     out = []
-    for it in items or []:
+    parties = ROLES.get(domain or "", {})
+    for it in claims or []:
+        text, party, kind = str(it.get("text", "")), it.get("party"), it.get("kind")
+        if party not in parties or kind not in ("right", "obligation"):
+            rejected.append({"article_id": None, "reason": "طرف أو نوع حكم غير معروف", "support": "invalid_party"})
+            continue
         good = []
-        text = str(it.get("text", ""))
         for c in it.get("citations", []):
             v, why = verify_citation(c, allowed)
-            if v:
-                level, reason = claim_support(text, v["quote"])
-                if level == "supported":
-                    good.append(v)
-                else:
-                    rejected.append({"article_id": v["article_id"], "reason": reason, "support": level})
-            else:
+            if not v:
                 rejected.append({"article_id": c.get("article_id"), "reason": why, "support": "invalid_citation"})
-        if good:  # كل ادعاء قانوني بلا استشهاد صالح وداعم يُحذف
-            out.append({"text": text, "citations": good, "support": "supported", "support_ar": "مدعوم بالنص المقتبس"})
+                continue
+            level, reason = claim_support(text, v["quote"], domain)
+            if level != "supported":
+                rejected.append({"article_id": v["article_id"], "reason": reason, "support": level})
+                continue
+            if (party, kind) not in attributions(v["quote"], domain):
+                rejected.append({"article_id": v["article_id"], "support": "party_mismatch",
+                                 "reason": "النص المقتبس لا يذكر صراحة أن هذا " + ("حق" if kind == "right" else "التزام") + " لـ" + parties[party]["label"]})
+                continue
+            good.append(v)
+        if good:
+            out.append({"text": text, "party": party, "kind": kind, "citations": good,
+                        "support": "supported", "support_ar": SUPPORT_AR})
+    return out
+
+
+def _legacy_claims(positions: dict, role: str | None, domain: str | None, rejected: list) -> list[dict]:
+    """توافق مع مزودين يعيدون user_rights/other_rights: تحويلها إلى أطراف صريحة. بلا صفة معروفة لا يمكن التحويل."""
+    out = []
+    other = counter_role(domain, role)
+    for key, items in (positions or {}).items():
+        for it in items or []:
+            if not role:
+                rejected.append({"article_id": None, "reason": "صفتك في النزاع غير محددة، فلا يُنسب حق أو التزام إليك أو إلى الطرف الآخر", "support": "role_unknown"})
+                continue
+            party = role if key.startswith("user_") else other
+            out.append({**it, "party": party, "kind": "right" if key.endswith("rights") else "obligation"})
     return out
 
 
@@ -212,6 +285,8 @@ def run_analysis(case: dict, user: dict) -> dict:
     files = [f for f in all_files if f["user_confirmed_text"]]
     pending_files = [f["filename"] for f in all_files if not f["user_confirmed_text"]]
     domains = case_domains(case)
+    role = case_role(case)
+    domain = domains[0] if domains else None
     facts = build_facts(case, answers, files)
     facts["pending_documents"] = pending_files
     answers_text = " ".join(a["answer"] for a in answers if not UNKNOWN_RX.search(a["answer"]))
@@ -246,7 +321,8 @@ def run_analysis(case: dict, user: dict) -> dict:
         return result
 
     bundle = {"passages": [{"id": r["id"], "title": r["title"], "label": r["label"], "text": r["text"]} for r in retrieved],
-              "query_tokens": list(qtok), "domains": domains, "facts_text": query_text}
+              "query_tokens": list(qtok), "domains": domains, "facts_text": query_text,
+              "parties": role_options(domains[0]) if domains else [], "user_role": role}
     try:
         gen = provider.generate(bundle)
     except Exception:
@@ -266,16 +342,34 @@ def run_analysis(case: dict, user: dict) -> dict:
             expl = str(lt.get("explanation", ""))
             if gen.get("explanation_kind") != "relevance" and expl:
                 # الشرح المولد ادعاء تفسيري: يجب أن يدعمه نص المادة، وإلا لا يُعرض
-                level, reason = claim_support(expl, full)
+                level, reason = claim_support(expl, full, domain)
                 if level != "supported":
                     rejected.append({"article_id": v["article_id"], "reason": "شرح غير مدعوم: " + reason, "support": level})
                     expl = "لم يجتز الشرح الآلي التحقق، لذلك لم نعرضه. اعتمد على النص المقتبس أعلاه."
-            v.update({"full_text": full, "explanation": expl, "explanation_note": "تفسير المنصة — تلخيص آلي غير ملزم وليس نصاً رسمياً"})
+            note = ("ملاحظة صلة آلية بالمصطلحات — ليست تفسيراً قانونياً" if gen.get("explanation_kind") == "relevance"
+                    else "تفسير المنصة — تلخيص آلي غير ملزم، لم يراجعه مختص، وليس نصاً رسمياً")
+            v.update({"full_text": full, "explanation": expl, "explanation_note": note})
             legal_texts.append(v)
         else:
             rejected.append({"article_id": lt.get("article_id"), "reason": why, "support": "invalid_citation"})
-    pos = gen.get("positions", {})
-    positions = {k: _verify_items(pos.get(k, []), allowed, rejected) for k in ("user_rights", "user_obligations", "other_rights", "other_obligations")}
+    raw_claims = list(gen.get("claims", [])) + _legacy_claims(gen.get("positions"), role, domain, rejected)
+    claims = _verify_claims(raw_claims, allowed, rejected, domain)
+    unattributed = []
+    for it in gen.get("unattributed", []):
+        cs = [v for c in it.get("citations", []) for v, _ in [verify_citation(c, allowed)] if v]
+        if cs:
+            unattributed.append({"text": str(it.get("text", "")), "citations": cs})
+    other = counter_role(domain, role)
+    pick = lambda party, kind: [c for c in claims if party and c["party"] == party and c["kind"] == kind]
+    positions = {"user_rights": pick(role, "right"), "user_obligations": pick(role, "obligation"),
+                 "other_rights": pick(other, "right"), "other_obligations": pick(other, "obligation")}
+    groups = []
+    order = ([role, other] if role else []) + [k for k in ROLES.get(domain or "", {}) if k not in (role, other)]
+    for code in order:
+        rs, os_ = pick(code, "right"), pick(code, "obligation")
+        if rs or os_ or code in (role, other):
+            groups.append({"party": code, "label": role_label(domain, code), "is_user": (code == role) if role else None,
+                           "rights": rs, "obligations": os_})
 
     if not legal_texts:
         result.update(_insufficient(case, domains, facts))
@@ -284,15 +378,19 @@ def run_analysis(case: dict, user: dict) -> dict:
 
     cited_docs = sorted({(lt["document_id"], lt["version_id"]) for lt in legal_texts})
     judgments = _related_judgments(query_text, domains, user)
-    assessment = _assess(facts, positions, answers)
+    assessment = _assess(facts, positions, answers) if role else "role_unknown"
     strengths, weaknesses = _strengths_weaknesses(positions, facts, answers)
-    parties = PARTIES.get(domains[0], {}).get("labels", ("أنت", "الطرف الآخر")) if domains else ("أنت", "الطرف الآخر")
     result.update({
         "status": "answered",
         "summary": _summary(case, domains, facts, prediction),
         "classification": {"domains": result["domains"], "settled": len(domains) == 1,
                            "note": "التكييف غير محسوم وقد يتغير مع وقائع إضافية." if len(domains) != 1 else "تكييف أولي بحسب الوصف."},
-        "parties": {"user_label": parties[0], "other_label": parties[1], **positions},
+        "parties": {"role": role, "role_known": bool(role), "role_source": case.get("user_role_source") if role else None,
+                    "user_label": role_label(domain, role) or "أنت", "other_label": role_label(domain, other) or "الطرف الآخر",
+                    "role_options": role_options(domain),
+                    "role_notice": None if role else ("لم تحدد صفتك في النزاع، لذلك لا ننسب إليك حقوقاً أو التزامات. "
+                                                       "نعرض أدناه حقوق كل طرف والتزاماته كما وردت صراحة في النصوص. حدد صفتك لنقيّم موقفك."),
+                    **positions, "groups": groups, "unattributed": unattributed},
         "assessment": {"code": assessment, "text": ASSESSMENTS[assessment]},
         "strengths": strengths, "weaknesses": weaknesses,
         "legal_texts": legal_texts,
@@ -341,7 +439,7 @@ def _summary(case, domains, facts, prediction) -> str:
 
 
 def _assess(facts, positions, answers) -> str:
-    neg_proof = any(a["question_key"] in ("contract", "proof", "payment") and NEGATIVE_RX.search(a["answer"]) for a in answers)
+    neg_proof = any(a["question_key"] in ("contract", "proof", "payment") and _is_negative(a["answer"]) for a in answers)
     if len(facts["missing"]) >= 3 and not positions["user_rights"]:
         return "insufficient_info"
     if facts["conflicts"]:
@@ -362,7 +460,7 @@ def _strengths_weaknesses(positions, facts, answers):
             strengths.append({"text": f"تتوفر لديك معلومة داعمة: {a['question']} — {a['answer']}", "basis": "واقعة ذكرتها", "citations": []})
     weaknesses = [{"text": "التزام قد يُحتج به عليك: " + o["text"][:180], "basis": "نص نظامي", "citations": o["citations"]} for o in positions["user_obligations"][:3]]
     for a in answers:
-        if a["question_key"] in ("contract", "proof", "payment") and NEGATIVE_RX.search(a["answer"]):
+        if a["question_key"] in ("contract", "proof", "payment") and _is_negative(a["answer"]):
             weaknesses.append({"text": f"نقص في الإثبات: {a['question']} — {a['answer']}", "basis": "واقعة ذكرتها", "citations": []})
     for c in facts["conflicts"]:
         weaknesses.append({"text": c["text"], "basis": "تعارض", "citations": []})

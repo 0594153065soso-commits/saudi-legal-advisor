@@ -37,7 +37,7 @@ def test_prompt_injection_ignored(client, user):
 
 def test_contradictory_facts_flagged(client, user):
     h, _ = user
-    cid = new_case(client, h, "الشركة فصلتني من العمل ولم تدفع الأجر المتأخر لي", answers={"contract": "لا يوجد عقد"})
+    cid = new_case(client, h, "الشركة فصلتني من العمل ولم تدفع الأجر المتأخر لي", answers={"role": "worker", "contract": "لا يوجد عقد"})
     files = {"file": ("contract.txt", "عقد عمل بين الطرفين بتاريخ 2023/01/05 والأجر 5000 ريال".encode(), "text/plain")}
     up = client.post(f"/api/cases/{cid}/files", files=files, headers=h)
     assert up.status_code == 200

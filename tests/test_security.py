@@ -67,7 +67,7 @@ def test_privilege_escalation_blocked(client, user):
 
 def test_forged_token_rejected(client):
     import jwt
-    tok = jwt.encode({"sub": "1", "role": "admin"}, "wrong-secret", algorithm="HS256")
+    tok = jwt.encode({"sub": "1", "role": "admin"}, "wrong-secret-but-long-enough-for-hs256-0123456789", algorithm="HS256")
     assert client.get("/api/me", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
 
 

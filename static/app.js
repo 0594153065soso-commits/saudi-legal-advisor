@@ -3,6 +3,11 @@
 "use strict";
 
 // ------------------------------------------------------------------ أدوات عامة
+// DOM يحوّل null إلى النص «null» في append/replaceChildren؛ نتجاهل القيم الفارغة ونسطّح المصفوفات في كل الواجهة
+for (const m of ["append", "prepend", "replaceChildren"]) {
+  const orig = Element.prototype[m];
+  Element.prototype[m] = function (...kids) { return orig.apply(this, kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false)); };
+}
 const $app = document.getElementById("app");
 const state = { token: localStorage.getItem("sla_token"), me: null, meta: null, domains: [] };
 
@@ -256,7 +261,21 @@ async function pageCase(id) {
       qBox.replaceChildren(h("h2", {}, "اكتملت الأسئلة"), h("p", {}, "لدينا ما يكفي للبدء في التحليل. يمكنك إرفاق مستندات قبل التحليل إن رغبت."));
       return;
     }
-    const total = 6;
+    const total = 7;
+    if (nq.options) {
+      // سؤال الصفة: خيارات محددة، ولا نفترض أي طرف أنت
+      const err = h("div");
+      qBox.replaceChildren(
+        h("p", { class: "muted small" }, `سؤال ${nq.asked}`),
+        h("p", { class: "question", id: "roleq" }, nq.question),
+        h("p", { class: "why" }, "لماذا نسأل؟ ", nq.why),
+        h("div", { class: "row", role: "group", "aria-labelledby": "roleq" }, nq.options.map((o) =>
+          h("button", { class: o.code === "unknown" ? "btn ghost" : "btn", onclick: async () => {
+            try { const r = await api(`/cases/${id}/answers`, { body: { key: nq.key, answer: o.code } }); location.reload(); }
+            catch (ex) { err.replaceChildren(errorBox(ex)); }
+          } }, o.label))), err);
+      return;
+    }
     const inp = h("textarea", { style: "min-height:80px", id: "ans" });
     const err = h("div");
     const send = async (val) => {
@@ -340,6 +359,7 @@ async function pageCase(id) {
     h("h1", {}, c.title),
     h("div", { class: "card" }, h("h3", {}, "وصفك"), h("p", {}, c.description),
       h("p", { class: "small" }, "المجال المحتمل: ", doms.length ? doms.join("، ") : "لم يتحدد بعد", c.chosen_domain ? " (اخترته بنفسك)" : " (تحديد آلي أولي)")),
+    c.role_options && c.role_options.length && c.user_role ? roleCard(c) : null,
     qBox, filesBox, analyzeBox,
     h("details", { class: "card" }, h("summary", {}, "سجل أحداث القضية"), h("ul", {}, c.events.map((ev) => h("li", { class: "small" }, fmtDate(ev.created_at), " — ", ev.note)))),
     h("button", { class: "btn ghost no-print", onclick: async () => { if (confirm("حذف القضية وكل ما يتعلق بها نهائياً؟")) { await api(`/cases/${id}`, { method: "DELETE" }); location.hash = "#/cases"; } } }, "حذف القضية"),
@@ -347,6 +367,23 @@ async function pageCase(id) {
   if (c.answers.length) qBox.prepend(h("details", {}, h("summary", { class: "small" }, `إجاباتك السابقة (${c.answers.length})`), h("ul", { class: "small" }, c.answers.map((a) => h("li", {}, a.question, " — ", a.answer)))));
   renderQuestion(c.next_question);
   renderFiles(c.files);
+}
+
+function roleCard(c) {
+  const sel = h("select", { id: "role-sel" }, h("option", { value: "" }, "— اختر —"),
+    c.role_options.map((o) => h("option", { value: o.code, selected: o.code === c.user_role }, o.label)),
+    h("option", { value: "unknown", selected: c.user_role === "unknown" }, "غير ذلك / لا أعرف"));
+  const src = { stated: "أخذناها من عبارتك الصريحة في الوصف", answer: "حسب إجابتك", changed: "عدّلتها بنفسك" }[c.user_role_source] || "";
+  return h("div", { class: "card" },
+    h("h3", {}, "صفتك في النزاع"),
+    h("p", {}, c.user_role_label ? [h("strong", {}, c.user_role_label), src ? h("span", { class: "muted small" }, " (", src, ")") : null]
+      : h("span", { class: "muted" }, "غير محددة. لن ننسب إليك حقوقاً أو التزامات حتى تحددها.")),
+    h("div", { class: "row" }, h("label", { for: "role-sel", class: "small" }, "تغيير الصفة:"), sel,
+      h("button", { class: "btn ghost", onclick: async () => {
+        if (!sel.value) return toast("اختر صفة");
+        try { await api(`/cases/${c.id}/role`, { body: { role: sel.value } }); toast("حُفظت الصفة. أعد التحليل ليظهر أثرها."); location.reload(); }
+        catch (ex) { toast(ex.message); }
+      } }, "حفظ")));
 }
 
 // ------------------------------------------------------------------ عرض التحليل
@@ -357,7 +394,23 @@ function citeRef(ct) {
 function analysisView(res, opts = {}) {
   const S = (letter, title, ...body) => h("section", { class: "section card" }, h("h2", {}, h("span", { class: "letter" }, letter + "."), title), ...body);
   const list = (items, empty = "لا يوجد") => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x))) : h("p", { class: "muted" }, empty));
-  const claimList = (items, empty) => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x.text, " ", x.support_ar ? h("span", { class: "badge ok" }, x.support_ar) : null, " ", (x.citations || []).map(citeRef)))) : h("p", { class: "muted" }, empty));
+  const claimList = (items, empty) => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x.text, " ", (x.citations || []).map(citeRef),
+    x.support_ar ? h("div", { class: "small muted" }, "✓ ", x.support_ar) : null))) : h("p", { class: "muted small" }, empty));
+  const partiesView = (p) => {
+    const none = "لم نجد نصاً يذكر هذا الطرف صراحة.";
+    const parts = [];
+    if (p.role_notice) parts.push(h("div", { class: "notice warn" }, p.role_notice));
+    else parts.push(h("p", { class: "small" }, "صفتك: ", h("strong", {}, p.user_label), " · الطرف المقابل: ", h("strong", {}, p.other_label)));
+    for (const g of p.groups || []) {
+      const who = g.is_user === true ? ` (أنت)` : g.is_user === false && g.label === p.other_label ? " (الطرف الآخر)" : "";
+      parts.push(h("h3", {}, "حقوق ", g.label, who), claimList(g.rights, none), h("h3", {}, "التزامات ", g.label, who), claimList(g.obligations, none));
+    }
+    if (p.unattributed && p.unattributed.length) parts.push(h("details", {}, h("summary", { class: "small" }, `نصوص ذات صلة لا تحدد صاحب الحق صراحة (${p.unattributed.length})`),
+      h("p", { class: "muted small" }, "لم ننسب هذه النصوص لأي طرف لأن صيغتها لا تذكره صراحة (مثل الضمائر). ارجع إليها بنفسك أو مع محامٍ."),
+      claimList(p.unattributed, "")));
+    parts.push(h("p", { class: "muted small" }, "الإسناد آلي بحسب صيغة النص، ولا يغني عن قراءة المادة كاملة."));
+    return parts;
+  };
   const out = [];
   if (res.demo_data_used) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), "هذا التحليل استند إلى «بيانات تجريبية» مصاغة لاختبار المنصة، وليست نصوصاً نظامية رسمية. لا تعتمد عليها في أي قرار."));
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
@@ -380,11 +433,7 @@ function analysisView(res, opts = {}) {
         h("h3", {}, "افتراضات تحتاج تأكيداً"), list((f.assumptions || []).map((x) => x.text)),
         f.conflicts && f.conflicts.length ? [h("h3", {}, "تعارضات"), list(f.conflicts.map((x) => x.text))] : null) : null,
       S("ج", "التكييف القانوني المحتمل", h("p", {}, (res.classification.domains || []).map((d) => d.name_ar).join("، ") || "غير محدد"), h("p", { class: "muted small" }, res.classification.note)),
-      S("د", "موقف الأطراف",
-        h("h3", {}, `حقوق محتملة لك (${res.parties.user_label})`), claimList(res.parties.user_rights, "لم نجد نصاً صريحاً في المكتبة."),
-        h("h3", {}, "التزامات محتملة عليك"), claimList(res.parties.user_obligations, "لم نجد نصاً صريحاً في المكتبة."),
-        h("h3", {}, `حقوق محتملة للطرف الآخر (${res.parties.other_label})`), claimList(res.parties.other_rights, "لم نجد نصاً صريحاً في المكتبة."),
-        h("h3", {}, "التزامات محتملة على الطرف الآخر"), claimList(res.parties.other_obligations, "لم نجد نصاً صريحاً في المكتبة.")),
+      S("د", "موقف الأطراف", partiesView(res.parties)),
       S("هـ", "تقييم الموقف", h("p", { class: "question" }, res.assessment.text), h("p", { class: "muted small" }, "وصف تفسيري لا يمثل نسبة نجاح ولا توقعاً لحكم المحكمة.")),
       S("و", "نقاط القوة والضعف",
         h("h3", {}, "نقاط القوة"), res.strengths.length ? h("ul", {}, res.strengths.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد"),
@@ -403,6 +452,7 @@ function analysisView(res, opts = {}) {
         h("div", { class: "row" }, h("strong", {}, j.dispute_type), demoBadge(j.is_demo), h("span", { class: "muted small" }, j.court, " · ", fmtDate(j.date), " · الاتجاه: ", j.outcome_direction)),
         j.principle ? h("p", {}, "المبدأ: ", j.principle) : null,
         h("p", { class: "small" }, "أوجه التشابه (مصطلحات مشتركة): ", j.similarities.join("، ") || "—"),
+        h("p", { class: "small muted" }, "اشتراك المصطلحات لا يعني تشابه الوقائع ولا انطباق الحكم على قضيتك."),
         h("p", { class: "small" }, "عناصر في الحكم لا تظهر في وصفك: ", j.differences.join("، ") || "—"),
         h("p", { class: "small muted" }, j.unknowns), h("p", { class: "small muted" }, j.limits), j.note ? h("p", { class: "small" }, j.note) : null,
         h("a", { class: "small", href: `#/judgment/${j.id}` }, "تفاصيل الحكم")))
