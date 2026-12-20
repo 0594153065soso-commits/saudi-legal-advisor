@@ -109,3 +109,17 @@ def test_eval_suite_structure_passes():
     root = Path(__file__).resolve().parent.parent
     r = subprocess.run([sys.executable, str(root / "scripts" / "run_eval.py"), "--strict-structure"], capture_output=True, text=True, cwd=root)
     assert r.returncode == 0, r.stdout[-2000:]
+
+
+def test_report_shows_version_number_and_app_version(client):
+    """المرحلة 7 (بند 4): التقرير يحمل رقم نسخته وإصدار المنصة."""
+    from app import __version__
+    from tests.conftest import make_user, new_case, analyze
+    h, _ = make_user(client, plan="pro")
+    cid = new_case(client, h, "صاحب العمل لم يدفع راتبي منذ ثلاثة أشهر", domain="labor", answers={"role": "worker"})
+    a1 = analyze(client, h, cid)["analysis_id"]
+    a2 = analyze(client, h, cid)["analysis_id"]
+    r1 = client.get(f"/api/analyses/{a1}", headers=h).json()
+    r2 = client.get(f"/api/analyses/{a2}", headers=h).json()
+    assert (r1["report_version"], r2["report_version"]) == (1, 2)
+    assert r1["app_version"] == __version__

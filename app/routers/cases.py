@@ -5,7 +5,7 @@ import jwt
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from .. import analysis, arabic
+from .. import __version__, analysis, arabic
 from .. import files as filesvc
 from ..config import settings
 from ..db import q, q1, rows, tx
@@ -294,7 +294,10 @@ def get_analysis(aid: int, user=Depends(current_user)):
     based_on = _analysis_role_label(result)
     return {"id": a["id"], "case_id": a["case_id"], "title": a["title"], "description": a["description"], "created_at": a["created_at"],
             "lawyer_notes": a["lawyer_notes"], "lawyer_approved": bool(a["lawyer_approved_by"]), "result": result,
-            "role_label": based_on, "current_role_label": current, "role_changed_since": based_on != current}
+            "role_label": based_on, "current_role_label": current, "role_changed_since": based_on != current,
+            # رقم نسخة التقرير = ترتيب هذا التحليل بين تحليلات القضية نفسها، مع إصدار المنصة التي أنشأته
+            "report_version": q1("SELECT COUNT(*) n FROM analyses WHERE case_id=? AND id<=?", (a["case_id"], a["id"]))["n"],
+            "app_version": __version__}
 
 
 @router.get("/reports")
