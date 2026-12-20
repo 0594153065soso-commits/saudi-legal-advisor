@@ -47,6 +47,8 @@ def create_document(meta: dict, full_text: str, submitted_by: int | None) -> dic
               "official_url", "file_url", "keywords", "usage_rights", "is_demo", "org_id"]
     vals = {k: meta.get(k) for k in fields if meta.get(k) is not None}
     vals["uid"] = "DOC-" + uuid.uuid4().hex[:12].upper()
+    if submitted_by:
+        vals["entered_by"] = submitted_by
     with tx() as c:
         cols = ",".join(vals)
         cur = c.execute(f"INSERT INTO documents({cols}) VALUES ({','.join('?' * len(vals))})", list(vals.values()))
@@ -81,6 +83,55 @@ def add_version(doc_id: int, full_text: str, submitted_by: int | None, change_su
     return vid
 
 
+LIBRARY_DIR = "library"
+
+
+def attach_original(version_id: int, filename: str, mime: str, data: bytes, method: str) -> dict:
+    """يحفظ الملف الأصلي للإصدار كما هو (مشفراً) مع بصمته SHA-256. لا يُعدّل الأصل أبداً."""
+    from pathlib import Path
+    from .security import encrypt
+    digest = hashlib.sha256(data).hexdigest()
+    d = Path(settings.storage_dir) / LIBRARY_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    key = f"{LIBRARY_DIR}/{digest}.bin"
+    p = Path(settings.storage_dir) / key
+    if not p.exists():
+        p.write_bytes(encrypt(data))
+    with tx() as c:
+        c.execute("""UPDATE document_versions SET original_filename=?, original_mime=?, original_size=?, original_sha256=?,
+                     original_storage=?, extraction_method=?, extraction_quality='needs_review' WHERE id=?""",
+                  (filename[:200], mime, len(data), digest, key, method, version_id))
+    return {"original_sha256": digest, "original_size": len(data), "extraction_quality": "needs_review"}
+
+
+def read_original(version_id: int) -> tuple[dict, bytes]:
+    """يعيد الأصل بعد التحقق من أن بصمته لم تتغير منذ الحفظ."""
+    from pathlib import Path
+    from .security import decrypt
+    v = q1("SELECT original_filename, original_mime, original_sha256, original_storage FROM document_versions WHERE id=?", (version_id,))
+    if not v or not v["original_storage"]:
+        raise LookupError("لا يوجد ملف أصلي لهذا الإصدار")
+    data = decrypt((Path(settings.storage_dir) / v["original_storage"]).read_bytes())
+    if hashlib.sha256(data).hexdigest() != v["original_sha256"]:
+        raise RuntimeError("بصمة الملف الأصلي لا تطابق المسجلة؛ قد يكون الملف تغير أو تلف")
+    return dict(v), data
+
+
+EXTRACTION_QUALITY = {"unknown": "غير مقيّمة", "good": "جيدة (طابقها إنسان بالأصل)", "needs_review": "تحتاج مراجعة", "poor": "ضعيفة"}
+
+
+def set_extraction_quality(version_id: int, quality: str, notes: str) -> None:
+    if quality not in EXTRACTION_QUALITY:
+        raise ValueError("تقييم غير معروف")
+    v = q1("SELECT review_status FROM document_versions WHERE id=?", (version_id,))
+    if not v:
+        raise LookupError("الإصدار غير موجود")
+    if v["review_status"] != "pending":
+        raise ValueError("لا يُعدل تقييم إصدار تمت مراجعته")
+    with tx() as c:
+        c.execute("UPDATE document_versions SET extraction_quality=?, extraction_notes=? WHERE id=?", (quality, notes, version_id))
+
+
 def review_version(version_id: int, reviewer_id: int, approve: bool, notes: str = "") -> dict:
     v = q1("SELECT * FROM document_versions WHERE id=?", (version_id,))
     if not v:
@@ -89,6 +140,9 @@ def review_version(version_id: int, reviewer_id: int, approve: bool, notes: str 
         raise ValueError("هذا الإصدار تمت مراجعته سابقاً")
     if v["submitted_by"] and v["submitted_by"] == reviewer_id:
         raise PermissionError("لا يجوز اعتماد إصدار قدّمته بنفسك (مبدأ الفصل بين المهام)")
+    if approve and v["original_sha256"] and v["extraction_quality"] != "good":
+        # نص مستخرج آلياً من ملف (PDF/DOCX/OCR): لا اعتماد قبل أن يقارن إنسان النص بالأصل ويحكم بجودته
+        raise ValueError("لا يمكن اعتماد نص مستخرج من ملف قبل تقييم جودة الاستخراج بـ«جيدة» بعد مقارنته بالأصل")
     with tx() as c:
         if approve:
             c.execute("UPDATE document_versions SET review_status='superseded' WHERE document_id=? AND review_status='approved'", (v["document_id"],))
@@ -220,12 +274,12 @@ class SemanticIndex:
 _INDEX = SemanticIndex()
 
 
-def eligibility_clause() -> str:
+def eligibility_clause(strict: bool | None = None) -> str:
     """شرط أهلية الوثيقة للاستخدام في الإجابات. مصدر واحد للحقيقة يستخدمه البحث والتحقق من الاستشهاد.
     يتطلب جدولي d (documents) و s (sources، بربط LEFT JOIN)."""
     base = ("d.is_enabled=1 AND d.country='SA' AND d.doc_type!='draft' "
             "AND d.legal_status NOT IN ('draft','repealed','expired') AND (s.id IS NULL OR s.status!='stopped')")
-    if settings.strict_sources:
+    if settings.strict_sources if strict is None else strict:
         # الوضع الصارم (إلزامي في الإنتاج): مصدر رسمي نشط + رابط رسمي + حالة نظامية موثقة بسجل تحقق، ولا بيانات تجريبية.
         # مكتبة المؤسسة الخاصة مستثناة لأنها سياسات المؤسسة نفسها وتبقى معزولة بـ org_id.
         base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND s.status='active' AND d.official_url IS NOT NULL"

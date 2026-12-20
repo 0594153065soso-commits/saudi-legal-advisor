@@ -190,7 +190,57 @@ async def import_document_file(file: UploadFile = File(...), meta: str = Form(..
         raise HTTPException(400, "تعذر استخراج نص من الملف (قد يحتاج OCR). الصق النص يدوياً.")
     d = json.loads(meta)
     d["text"] = text
-    return import_document(DocIn(**d), user)
+    r = import_document(DocIn(**d), user)
+    orig = library.attach_original(r["version_id"], file.filename or "original", mime, data, method)
+    audit(user["id"], "document.original", f"version:{r['version_id']}", orig["original_sha256"])
+    return r | orig | {"message": r["message"] + " حُفظ الملف الأصلي مع بصمته؛ قارن النص المستخرج بالأصل وقيّم جودته قبل الاعتماد."}
+
+
+@router.get("/versions/{vid}")
+def version_detail(vid: int, user=Depends(require("content.edit"))):
+    v = q1("""SELECT v.id, v.document_id, v.version_no, v.review_status, v.sha256, v.original_filename, v.original_mime, v.original_size,
+                     v.original_sha256, v.extraction_method, v.extraction_quality, v.extraction_notes, v.language, v.text_encoding,
+                     v.submitted_by, v.reviewed_by, v.reviewed_at, v.review_notes, v.change_summary, v.full_text, d.title
+              FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.id=?""", (vid,))
+    if not v:
+        raise HTTPException(404, "الإصدار غير موجود")
+    out = dict(v)
+    out["extraction_quality_ar"] = library.EXTRACTION_QUALITY.get(out["extraction_quality"], "")
+    out["articles"] = rows(q("SELECT id, label, text FROM articles WHERE version_id=? ORDER BY position", (vid,)))
+    return out
+
+
+@router.get("/versions/{vid}/original")
+def version_original(vid: int, user=Depends(require("content.edit"))):
+    from fastapi.responses import Response
+    try:
+        meta, data = library.read_original(vid)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    audit(user["id"], "document.original.read", f"version:{vid}", "")
+    return Response(content=data, media_type=meta["original_mime"] or "application/octet-stream",
+                    headers={"Content-Disposition": "attachment", "X-Original-SHA256": meta["original_sha256"]})
+
+
+class ExtractionIn(BaseModel):
+    quality: str
+    notes: str = Field(default="", max_length=2000)
+
+
+@router.post("/versions/{vid}/extraction")
+def version_extraction(vid: int, body: ExtractionIn, user=Depends(require("content.edit"))):
+    if body.quality == "good" and len(body.notes.strip()) < 10:
+        raise HTTPException(400, "اكتب ما قارنته بالأصل (10 أحرف على الأقل) قبل تقييم الاستخراج بـ«جيدة»")
+    try:
+        library.set_extraction_quality(vid, body.quality, body.notes)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(user["id"], "version.extraction", f"version:{vid}", body.quality)
+    return {"ok": True, "quality": body.quality}
 
 
 class VersionIn(BaseModel):
@@ -241,6 +291,7 @@ def all_documents(status: str | None = None, user=Depends(require("content.edit"
 @router.get("/review-queue")
 def review_queue(user=Depends(require("content.edit"))):
     return rows(q("""SELECT v.id AS version_id, v.version_no, v.created_at, v.change_summary, v.sha256, v.submitted_by, d.id AS document_id, d.title,
+                            v.original_sha256, v.original_filename, v.extraction_method, v.extraction_quality, v.extraction_notes,
                             (SELECT id FROM document_versions p WHERE p.document_id=d.id AND p.review_status='approved') AS approved_version_id
                      FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.review_status='pending' ORDER BY v.id"""))
 
@@ -304,6 +355,34 @@ def official_check(doc_id: int, body: OfficialCheckIn, user=Depends(require("con
         raise HTTPException(400, str(e))
     audit(user["id"], "document.official_check", f"document:{doc_id}", f"matches={body.matches} status={body.status_confirmed}")
     return r
+
+
+@router.get("/library-status")
+def library_status(user=Depends(require("content.edit"))):
+    """أرقام فعلية من قاعدة البيانات عن المكتبة، لكل مجال. لا تقديرات."""
+    from ..library import eligibility_clause
+    out = []
+    for d in rows(q("SELECT code, name_ar FROM domains WHERE parent_id IS NULL ORDER BY id")):
+        c = d["code"]
+        n = lambda sql: q1(sql, (c,))["n"]
+        out.append({
+            "domain": c, "name_ar": d["name_ar"],
+            "documents": n("SELECT COUNT(*) n FROM documents WHERE domain_code=?"),
+            "official": n("SELECT COUNT(*) n FROM documents WHERE domain_code=? AND is_demo=0"),
+            "demo": n("SELECT COUNT(*) n FROM documents WHERE domain_code=? AND is_demo=1"),
+            "approved": n("SELECT COUNT(*) n FROM documents d JOIN document_versions v ON v.id=d.current_version_id WHERE d.domain_code=? AND v.review_status='approved'"),
+            "pending_review": n("SELECT COUNT(DISTINCT v.document_id) n FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE d.domain_code=? AND v.review_status='pending'"),
+            "status_verified": n("SELECT COUNT(*) n FROM documents WHERE domain_code=? AND status_verified_at IS NOT NULL"),
+            "with_original_file": n("SELECT COUNT(DISTINCT v.document_id) n FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE d.domain_code=? AND v.original_sha256 IS NOT NULL"),
+            "eligible_strict": q1(f"""SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id
+                                     WHERE d.domain_code=? AND d.current_version_id IS NOT NULL AND {eligibility_clause(strict=True)}""", (c,))["n"],
+        })
+    totals = {k: sum(x[k] for x in out) for k in out[0] if k not in ("domain", "name_ar")} if out else {}
+    totals["sources"] = q1("SELECT COUNT(*) n FROM sources")["n"]
+    totals["sources_active"] = q1("SELECT COUNT(*) n FROM sources WHERE status='active'")["n"]
+    totals["judgments_official"] = q1("SELECT COUNT(*) n FROM judgments WHERE is_demo=0")["n"]
+    totals["judgments_demo"] = q1("SELECT COUNT(*) n FROM judgments WHERE is_demo=1")["n"]
+    return {"by_domain": out, "totals": totals, "generated_at": library.now_iso()}
 
 
 @router.get("/readiness")
