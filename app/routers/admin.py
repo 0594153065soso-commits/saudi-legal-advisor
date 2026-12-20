@@ -440,6 +440,42 @@ def library_status(user=Depends(require("content.edit"))):
     return {"by_domain": out, "totals": totals, "generated_at": library.now_iso()}
 
 
+# ------------------------------------------------------------------ الحصر المرحلي وجمع المصادر الرسمية
+@router.get("/collection-status")
+def collection_status(user=Depends(require("content.edit"))):
+    """لوحة إدارة المصادر: أرقام فعلية من قاعدة البيانات (القسم 9 من البرومبت). لا تقديرات."""
+    from .. import collector
+    return collector.status_report()
+
+
+@router.get("/collection-attempts")
+def collection_attempts(limit: int = 200, user=Depends(require("content.edit"))):
+    return rows(q("""SELECT a.*, s.name_ar source_name, t.title target_title FROM collection_attempts a
+                     LEFT JOIN sources s ON s.id=a.source_id LEFT JOIN collection_targets t ON t.id=a.target_id
+                     ORDER BY a.id DESC LIMIT ?""", (max(1, min(limit, 1000)),)))
+
+
+@router.post("/collection/check-sources")
+def collection_check_sources(user=Depends(require("sources.manage"))):
+    """محاولة وصول فعلية لكل جهة مسجلة. يسجل كل نتيجة في collection_attempts."""
+    from .. import collector
+    res = collector.check_sources(delay=0.2)
+    audit(user["id"], "collection.check_sources", "sources", json.dumps(res, ensure_ascii=False))
+    return res
+
+
+@router.post("/collection/targets/{target_id}/fetch")
+def collection_fetch_target(target_id: int, user=Depends(require("sources.manage"))):
+    """تنزيل وثيقة مستهدفة من رابطها الرسمي (بعد robots.txt). النتيجة «قيد المراجعة» دائماً، لا اعتماد آلي."""
+    from .. import collector
+    try:
+        res = collector.fetch_target(target_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    audit(user["id"], "collection.fetch", f"collection_targets:{target_id}", json.dumps(res, ensure_ascii=False))
+    return res
+
+
 @router.get("/readiness")
 def readiness(user=Depends(require("audit.read"))):
     """فحص جاهزية التشغيل: الوضع الصارم، البيانات التجريبية، صلاحية معرّف النموذج."""

@@ -216,6 +216,9 @@ def seed(force_demo: bool | None = None):
     demo = settings.seed_demo_data if force_demo is None else force_demo
     if demo and not q1("SELECT 1 FROM documents WHERE is_demo=1"):
         seed_demo()
+    # سجل الحصر المرحلي (قطاعات، جهات إضافية، وثائق مستهدفة). آمن للتكرار ولا يعدل صفوفاً قائمة.
+    from . import collector
+    collector.sync_registry()
 
 
 def seed_demo():

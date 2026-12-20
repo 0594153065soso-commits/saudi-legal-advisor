@@ -1,0 +1,25 @@
+-- تراجع 005 (يتطلب SQLite 3.35+ لـ DROP COLUMN). خذ نسخة احتياطية أولاً: python scripts/backup.py
+DROP TABLE IF EXISTS collection_attempts;
+ALTER TABLE documents DROP COLUMN procedure_basis;
+ALTER TABLE documents DROP COLUMN collection_target_id;
+DROP TABLE IF EXISTS collection_targets;
+ALTER TABLE documents DROP COLUMN exceptions_note;
+ALTER TABLE documents DROP COLUMN application_scope;
+ALTER TABLE documents DROP COLUMN superseded_by_document_id;
+ALTER TABLE documents DROP COLUMN publisher;
+ALTER TABLE documents DROP COLUMN sector_code;
+ALTER TABLE documents DROP COLUMN doc_class;
+DROP TABLE IF EXISTS legal_sectors;
+ALTER TABLE sources DROP COLUMN last_check_detail;
+ALTER TABLE sources DROP COLUMN last_check_result;
+ALTER TABLE sources DROP COLUMN last_check_at;
+ALTER TABLE sources DROP COLUMN compliance_checked_at;
+ALTER TABLE sources DROP COLUMN error_report_channel;
+ALTER TABLE sources DROP COLUMN owner_entity;
+ALTER TABLE sources DROP COLUMN site_last_updated;
+ALTER TABLE sources DROP COLUMN automation_policy;
+ALTER TABLE sources DROP COLUMN copyright_notes;
+ALTER TABLE sources DROP COLUMN cookies_url;
+ALTER TABLE sources DROP COLUMN privacy_url;
+ALTER TABLE sources DROP COLUMN terms_url;
+ALTER TABLE sources DROP COLUMN source_kind;

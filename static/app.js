@@ -781,7 +781,7 @@ function mfaCard(user) {
 async function pageAdmin(tab) {
   if (!requireLogin()) return;
   if (!isStaff()) { render(h("div", { class: "notice bad" }, "هذه الصفحة لفريق إدارة المحتوى فقط.")); return; }
-  const tabs = { stats: "نظرة عامة", library: "حالة المكتبة", queue: "قائمة المراجعة", import: "استيراد وثيقة", docs: "الوثائق", sources: "سجل المصادر", judgments: "الأحكام", citations: "بلاغات الاستشهاد" };
+  const tabs = { stats: "نظرة عامة", library: "حالة المكتبة", collection: "حصر المصادر", queue: "قائمة المراجعة", import: "استيراد وثيقة", docs: "الوثائق", sources: "سجل المصادر", judgments: "الأحكام", citations: "بلاغات الاستشهاد" };
   if (can("explanations.review")) tabs.explanations = "مراجعة الشروح";
   if (can("users.manage")) Object.assign(tabs, { users: "المستخدمون", plans: "الباقات والأسعار", audit: "سجل التدقيق" });
   const cur = tabs[tab] ? tab : "stats";
@@ -826,6 +826,26 @@ const ADMIN = {
       t.eligible_strict === 0 ? h("div", { class: "notice bad" }, h("strong", {}, "لا توجد وثيقة صالحة للاستخدام في الإنتاج بعد. "), "في الوضع الصارم ستمتنع المنصة عن الإجابة حتى تُستورد وثائق رسمية وتُراجع ويُوثق مصدرها وحالتها.") : null,
       h("p", { class: "small muted" }, "أرقام فعلية من قاعدة البيانات بتاريخ ", fmtDate(s.generated_at), ". المصادر: ", t.sources, " (النشطة ", t.sources_active, ") · الأحكام الرسمية: ", t.judgments_official, " · التجريبية: ", t.judgments_demo),
       tbl(["المجال", ...Object.values(cols)], s.by_domain.filter((d) => d.documents || ["labor", "real_estate", "banking", "commerce"].includes(d.domain)).map((d) => h("tr", {}, h("td", {}, d.name_ar), Object.keys(cols).map((k) => h("td", {}, d[k]))))));
+  },
+  async collection() {
+    const s = await api("/admin/collection-status");
+    const t = s.totals;
+    const CHECK_AR = { reachable: "متاح", unreachable: "غير متاح", blocked_by_network: "محجوب من شبكة الخادم", error: "خطأ", robots_disallow: "يمنعه robots.txt" };
+    const TSTAT_AR = { pending: "بانتظار التنزيل", url_unknown: "الرابط غير معروف بعد", downloaded: "نُزّل", failed: "فشل", duplicate: "مكرر", skipped_terms: "تُرك احتراماً للقيود" };
+    const kv = { sources: "الجهات المسجلة", sources_reachable: "جهات وصلنا إليها", sources_blocked_by_network: "جهات محجوبة من الشبكة", sources_never_checked: "جهات لم تُفحص", sources_compliance_reviewed: "بطاقات امتثال مراجعة",
+      targets: "وثائق مستهدفة", targets_with_known_url: "لها رابط رسمي معروف", targets_downloaded: "نُزّلت فعلاً", official_documents: "وثائق رسمية في المكتبة", official_with_original: "لها أصل محفوظ وبصمة",
+      official_pending_review: "تنتظر مراجعة قانونية", official_approved: "معتمدة", official_repealed_or_amended: "معدلة أو ملغاة", extraction_failures: "إخفاقات استخراج", judgments_official: "أحكام رسمية", attempts_logged: "محاولات مسجلة" };
+    return h("div", {},
+      h("div", { class: "notice" }, h("strong", {}, s.label, ": "), "الأرقام من قاعدة البيانات بتاريخ ", fmtDate(s.generated_at), ". تسجيل جهة أو هدف ليس دليلاً على جمع وثائقه، ولا تُعتمد أي وثيقة مجموعة دون مراجعة بشرية."),
+      h("div", { class: "grid" }, Object.entries(kv).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, t[k])))),
+      can("sources.manage") ? h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: async () => { try { const r = await api("/admin/collection/check-sources", { body: {} }); toast("انتهى الفحص: " + JSON.stringify(r.by_result)); pageAdmin("collection"); } catch (e) { toast(e.message); } } }, "فحص الوصول إلى الجهات الآن")) : null,
+      h("h3", {}, "التغطية حسب القطاع"),
+      tbl(["القطاع", "مستهدفة", "نُزّلت", "التغطية", "وثائق", "معتمدة"], s.by_sector.map((x) => h("tr", {}, h("td", {}, x.name_ar), h("td", {}, x.targets), h("td", {}, x.downloaded), h("td", {}, x.coverage_pct === null ? "—" : x.coverage_pct + "%"), h("td", {}, x.documents), h("td", {}, x.approved)))),
+      h("h3", {}, "الجهات والمصادر"),
+      tbl(["الجهة", "النطاق", "آخر فحص", "النتيجة", "وثائق", "معتمدة"], s.sources.map((x) => h("tr", {}, h("td", {}, x.name_ar), h("td", { dir: "ltr" }, x.allowed_domain), h("td", {}, x.last_check_at ? fmtDate(x.last_check_at) : "لم يُفحص"), h("td", { title: x.last_check_detail || "" }, CHECK_AR[x.last_check_result] || "—"), h("td", {}, x.documents), h("td", {}, x.approved)))),
+      h("h3", {}, "النواقص حسب الأولوية"),
+      tbl(["الأولوية", "الوثيقة", "القطاع", "الحالة", "السبب"], s.gaps_by_priority.map((g) => h("tr", {}, h("td", {}, g.priority), h("td", {}, g.title), h("td", {}, g.sector), h("td", {}, TSTAT_AR[g.status] || g.status), h("td", { class: "small" }, g.last_error || "")))),
+      s.failures.length ? h("div", {}, h("h3", {}, "الإخفاقات المسجلة"), tbl(["النوع", "النتيجة", "العدد"], s.failures.map((f) => h("tr", {}, h("td", {}, f.kind), h("td", {}, f.outcome), h("td", {}, f.n))))) : null);
   },
   async explanations() {
     const q = await api("/admin/explanations");
