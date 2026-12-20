@@ -330,7 +330,8 @@ def run_analysis(case: dict, user: dict) -> dict:
     domain = domains[0] if domains else None
     facts = build_facts(case, answers, files)
     facts["pending_documents"] = pending_files
-    answers_text = " ".join(a["answer"] for a in answers if not UNKNOWN_RX.search(a["answer"]))
+    # صفة المستخدم لا تدخل في نص البحث: يجب أن تسترجع القضية النصوص نفسها أياً كانت الصفة، ويتغير الإسناد فقط
+    answers_text = " ".join(a["answer"] for a in answers if a["question_key"] != "role" and not UNKNOWN_RX.search(a["answer"]))
     query_text = case["description"] + " " + answers_text
     injection = arabic.detect_injection(query_text) or any(arabic.detect_injection(f["text"]) for f in files)
     prediction = arabic.asks_prediction(query_text)
