@@ -5,8 +5,9 @@ from pydantic import BaseModel, Field
 
 from .. import files as filesvc
 from ..db import q, q1, rows, tx
-from ..security import (ROLE_LABELS, audit, current_user, decrypt, hash_password, make_token, rate_limit,
-                        validate_password_strength, verify_password)
+from ..config import settings
+from ..security import (ROLE_LABELS, STAFF_ROLES, audit, current_user, decrypt, encrypt, hash_password, make_token, rate_limit,
+                        totp_new_secret, totp_verify, validate_password_strength, verify_password)
 
 router = APIRouter(prefix="/api", tags=["الحساب"], dependencies=[Depends(rate_limit)])
 
@@ -21,10 +22,11 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: str
     password: str
+    mfa_code: str | None = Field(default=None, max_length=10)
 
 
 def _public_user(u: dict) -> dict:
-    return {"id": u["id"], "email": u["email"], "display_name": u["display_name"], "role": u["role"],
+    return {"id": u["id"], "email": u["email"], "display_name": u["display_name"], "role": u["role"], "mfa_enabled": bool(u.get("mfa_enabled")),
             "role_ar": ROLE_LABELS.get(u["role"], u["role"]), "plan_code": u["plan_code"], "org_id": u.get("org_id")}
 
 
@@ -52,7 +54,71 @@ def login(body: LoginIn):
     u = q1("SELECT * FROM users WHERE email=?", (body.email.strip().lower(),))
     if not u or not u["is_active"] or not verify_password(body.password, u["password_hash"]):
         raise HTTPException(401, "البريد أو كلمة المرور غير صحيحة")
-    return {"token": make_token(u["id"], u["role"]), "user": _public_user(dict(u))}
+    mfa_ok = False
+    if u["mfa_enabled"]:
+        if not body.mfa_code:
+            return {"mfa_required": True, "message": "أدخل رمز التحقق المكوّن من 6 أرقام من تطبيق المصادقة."}
+        step = totp_verify(decrypt(u["mfa_secret_enc"].encode()).decode(), body.mfa_code, u["mfa_last_step"])
+        if step is None:
+            audit(u["id"], "auth.mfa_failed", f"user:{u['id']}")
+            raise HTTPException(401, "رمز التحقق غير صحيح أو مستخدم سابقاً")
+        with tx() as c:
+            c.execute("UPDATE users SET mfa_last_step=? WHERE id=?", (step, u["id"]))
+        mfa_ok = True
+    out = {"token": make_token(u["id"], u["role"], mfa=mfa_ok), "user": _public_user(dict(u))}
+    if u["role"] in STAFF_ROLES and not u["mfa_enabled"]:
+        out["mfa_setup_required"] = settings.require_mfa_for_staff
+    return out
+
+
+class MfaCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=10)
+
+
+class MfaDisableIn(BaseModel):
+    password: str
+    code: str = Field(min_length=6, max_length=10)
+
+
+@router.post("/me/mfa/setup")
+def mfa_setup(user=Depends(current_user)):
+    """يولد سراً جديداً (غير مفعل بعد). يُعرض مرة واحدة لإضافته في تطبيق المصادقة."""
+    u = q1("SELECT mfa_enabled FROM users WHERE id=?", (user["id"],))
+    if u["mfa_enabled"]:
+        raise HTTPException(400, "التحقق بخطوتين مفعل مسبقاً؛ عطّله أولاً لإعادة الإعداد")
+    secret = totp_new_secret()
+    with tx() as c:
+        c.execute("UPDATE users SET mfa_secret_enc=?, mfa_last_step=NULL WHERE id=?", (encrypt(secret.encode()).decode(), user["id"]))
+    from urllib.parse import quote
+    uri = f"otpauth://totp/{quote('المستشار القانوني')}:{quote(user['email'])}?secret={secret}&issuer={quote('SaudiLegalAdvisor')}&digits=6&period=30"
+    return {"secret": secret, "otpauth_uri": uri, "message": "أضف السر في تطبيق المصادقة ثم أدخل الرمز لتأكيد التفعيل."}
+
+
+@router.post("/me/mfa/enable")
+def mfa_enable(body: MfaCodeIn, user=Depends(current_user)):
+    u = q1("SELECT mfa_secret_enc, mfa_enabled, mfa_last_step FROM users WHERE id=?", (user["id"],))
+    if u["mfa_enabled"] or not u["mfa_secret_enc"]:
+        raise HTTPException(400, "ابدأ الإعداد أولاً")
+    step = totp_verify(decrypt(u["mfa_secret_enc"].encode()).decode(), body.code, u["mfa_last_step"])
+    if step is None:
+        raise HTTPException(400, "الرمز غير صحيح")
+    with tx() as c:
+        c.execute("UPDATE users SET mfa_enabled=1, mfa_enabled_at=datetime('now'), mfa_last_step=? WHERE id=?", (step, user["id"]))
+    audit(user["id"], "auth.mfa_enabled", f"user:{user['id']}")
+    return {"ok": True, "token": make_token(user["id"], user["role"], mfa=True), "message": "فُعّل التحقق بخطوتين."}
+
+
+@router.post("/me/mfa/disable")
+def mfa_disable(body: MfaDisableIn, user=Depends(current_user)):
+    u = q1("SELECT password_hash, mfa_secret_enc, mfa_enabled, mfa_last_step FROM users WHERE id=?", (user["id"],))
+    if not u["mfa_enabled"]:
+        raise HTTPException(400, "التحقق بخطوتين غير مفعل")
+    if not verify_password(body.password, u["password_hash"]) or totp_verify(decrypt(u["mfa_secret_enc"].encode()).decode(), body.code, u["mfa_last_step"]) is None:
+        raise HTTPException(401, "كلمة المرور أو الرمز غير صحيح")
+    with tx() as c:
+        c.execute("UPDATE users SET mfa_enabled=0, mfa_secret_enc=NULL, mfa_enabled_at=NULL, mfa_last_step=NULL WHERE id=?", (user["id"],))
+    audit(user["id"], "auth.mfa_disabled", f"user:{user['id']}")
+    return {"ok": True, "token": make_token(user["id"], user["role"], mfa=False)}
 
 
 @router.get("/me")

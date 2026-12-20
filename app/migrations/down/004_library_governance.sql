@@ -1,6 +1,7 @@
 -- تراجع 004. يفقد: بيانات الملفات الأصلية، مراجعات الشروح، سجل الاستهلاك، إعداد MFA. خذ نسخة احتياطية أولاً.
 DROP TABLE IF EXISTS llm_usage;
 DROP TABLE IF EXISTS explanation_reviews;
+ALTER TABLE users DROP COLUMN mfa_last_step;
 ALTER TABLE users DROP COLUMN mfa_enabled_at;
 ALTER TABLE users DROP COLUMN mfa_enabled;
 ALTER TABLE users DROP COLUMN mfa_secret_enc;

@@ -49,3 +49,4 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_user_day ON llm_usage(user_id, created_
 ALTER TABLE users ADD COLUMN mfa_secret_enc TEXT;   -- السر مشفراً بمفتاح التشفير، لا نصاً صريحاً
 ALTER TABLE users ADD COLUMN mfa_enabled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN mfa_enabled_at TEXT;
+ALTER TABLE users ADD COLUMN mfa_last_step INTEGER;  -- آخر خطوة زمنية استُخدمت (يمنع إعادة استخدام الرمز نفسه)

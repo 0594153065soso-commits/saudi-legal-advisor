@@ -143,11 +143,16 @@ function pageLogin(isRegister) {
   const pw = h("input", { type: "password", id: "pw", autocomplete: isRegister ? "new-password" : "current-password", required: true });
   const name = h("input", { type: "text", id: "name", autocomplete: "name" });
   const terms = h("input", { type: "checkbox", id: "terms" });
+  const mfa = h("input", { type: "text", id: "mfa", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", pattern: "[0-9]{6}" });
+  const mfaWrap = h("div", { hidden: true }, h("label", { for: "mfa" }, "رمز التحقق", h("span", { class: "hint" }, "6 أرقام من تطبيق المصادقة")), mfa);
   const form = h("form", { class: "card", style: "max-width:460px", onsubmit: async (e) => {
     e.preventDefault(); err.replaceChildren();
     try {
       const body = isRegister ? { email: email.value, password: pw.value, display_name: name.value, accept_terms: terms.checked } : { email: email.value, password: pw.value };
+      if (!isRegister && !mfaWrap.hidden && mfa.value) body.mfa_code = mfa.value.trim();
       const r = await api(isRegister ? "/auth/register" : "/auth/login", { body });
+      if (r.mfa_required) { mfaWrap.hidden = false; mfa.focus(); err.replaceChildren(h("div", { class: "notice" }, r.message)); return; }
+      if (r.mfa_setup_required) sessionStorage.setItem("sla_next", "#/settings");
       state.token = r.token; localStorage.setItem("sla_token", r.token); await loadMe();
       const next = sessionStorage.getItem("sla_next"); sessionStorage.removeItem("sla_next");
       location.hash = next || "#/dashboard";
@@ -156,7 +161,7 @@ function pageLogin(isRegister) {
     h("h1", {}, isRegister ? "إنشاء حساب" : "تسجيل الدخول"),
     isRegister ? [h("label", { for: "name" }, "الاسم الذي نناديك به"), name] : null,
     h("label", { for: "email" }, "البريد الإلكتروني"), email,
-    h("label", { for: "pw" }, "كلمة المرور", isRegister ? h("span", { class: "hint" }, "10 أحرف على الأقل، حروف وأرقام") : null), pw,
+    h("label", { for: "pw" }, "كلمة المرور", isRegister ? h("span", { class: "hint" }, "10 أحرف على الأقل، حروف وأرقام") : null), pw, isRegister ? null : mfaWrap,
     isRegister ? h("label", { class: "check" }, terms, h("span", {}, "أوافق على الشروط وسياسة الخصوصية، وأفهم أن المنصة تقدم معلومات عامة وليست استشارة قانونية.")) : null,
     err, h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn" }, isRegister ? "إنشاء الحساب" : "دخول"),
       isRegister ? h("a", { href: "#/login" }, "لديك حساب؟ سجّل الدخول") : h("a", { href: "#/register" }, "ليس لديك حساب؟ أنشئ حساباً")),
@@ -727,6 +732,7 @@ async function pageSettings() {
     h("div", { class: "card" }, h("dl", { class: "kv" }, h("dt", {}, "الاسم"), h("dd", {}, me.user.display_name), h("dt", {}, "البريد"), h("dd", {}, me.user.email), h("dt", {}, "الدور"), h("dd", {}, me.user.role_ar), h("dt", {}, "الباقة"), h("dd", {}, me.plan ? me.plan.name_ar : "—"))),
     h("div", { class: "card" }, h("h2", {}, "اهتماماتي (للتنبيهات)"), h("div", { class: "grid" }, boxes),
       h("button", { class: "btn", onclick: async () => { await api("/me/interests", { method: "PUT", body: { domains: boxes.map((b) => b.querySelector("input")).filter((i) => i.checked).map((i) => i.value) } }); toast("حُفظت الاهتمامات"); } }, "حفظ")),
+    mfaCard(me.user),
     h("div", { class: "card" }, h("h2", {}, "بياناتي"),
       h("div", { class: "row" },
         h("button", { class: "btn ghost", onclick: async () => {
@@ -738,6 +744,36 @@ async function pageSettings() {
           await api("/me", { method: "DELETE" }); toast("حُذف الحساب"); logout();
         } }, "حذف حسابي وبياناتي"))),
     h("div", { class: "card" }, h("h2", {}, "حجم الخط"), h("div", { class: "row" }, [14, 16, 18, 20].map((s) => h("button", { class: "chip", onclick: () => { document.documentElement.style.setProperty("--fs", s + "px"); localStorage.setItem("sla_fs", s); } }, s === 16 ? "عادي" : s + "px")))));
+}
+
+function mfaCard(user) {
+  const box = h("div");
+  const setToken = (t) => { state.token = t; localStorage.setItem("sla_token", t); };
+  const code = () => h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", placeholder: "123456" });
+  if (user.mfa_enabled) {
+    const pw = h("input", { type: "password", autocomplete: "current-password", placeholder: "كلمة المرور" }); const c = code();
+    box.append(h("p", {}, h("span", { class: "badge ok" }, "مفعّل"), " يُطلب رمز من تطبيق المصادقة عند كل تسجيل دخول."),
+      h("div", { class: "row" }, pw, c, h("button", { class: "btn danger", onclick: async () => {
+        try { const r = await api("/me/mfa/disable", { body: { password: pw.value, code: c.value.trim() } }); setToken(r.token); toast("عُطّل التحقق بخطوتين"); pageSettings(); }
+        catch (ex) { box.append(errorBox(ex)); }
+      } }, "تعطيل")));
+  } else {
+    const staff = ["content_manager", "reviewer", "admin"].includes(user.role);
+    box.append(h("p", {}, h("span", { class: "badge warn" }, "غير مفعّل"), staff ? " حسابك إداري: صلاحيات الإدارة تتطلب التحقق بخطوتين في بيئة الإنتاج." : " ننصح بتفعيله لحماية قضاياك ومستنداتك."),
+      h("button", { class: "btn", onclick: async (e) => {
+        try {
+          const r = await api("/me/mfa/setup", { body: {} }); e.target.remove(); const c = code();
+          box.append(h("p", {}, "أضف هذا السر يدوياً في تطبيق المصادقة (مثل Google Authenticator أو Microsoft Authenticator)، ثم أدخل الرمز الظاهر:"),
+            h("code", { style: "direction:ltr;display:block;padding:8px;user-select:all;word-break:break-all" }, r.secret),
+            h("p", { class: "muted small" }, "لا تشارك هذا السر مع أحد. لن يُعرض مرة أخرى بعد التفعيل."),
+            h("div", { class: "row" }, c, h("button", { class: "btn", onclick: async () => {
+              try { const x = await api("/me/mfa/enable", { body: { code: c.value.trim() } }); setToken(x.token); toast(x.message); pageSettings(); }
+              catch (ex) { box.append(errorBox(ex)); }
+            } }, "تأكيد التفعيل")));
+        } catch (ex) { box.append(errorBox(ex)); }
+      } }, "إعداد التحقق بخطوتين"));
+  }
+  return h("div", { class: "card" }, h("h2", {}, "التحقق بخطوتين"), box);
 }
 
 // ------------------------------------------------------------------ لوحة الإدارة
