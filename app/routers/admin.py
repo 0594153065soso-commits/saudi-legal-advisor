@@ -357,6 +357,48 @@ def official_check(doc_id: int, body: OfficialCheckIn, user=Depends(require("con
     return r
 
 
+@router.get("/explanations")
+def explanation_queue(status: str = "pending", user=Depends(require("explanations.review"))):
+    """قائمة شروح النموذج بانتظار المراجعة، مع نص المادة المقتبسة. لا تعرض وقائع القضية."""
+    if status not in ("pending", "approved", "edited", "rejected"):
+        raise HTTPException(400, "حالة غير معروفة")
+    out = rows(q("""SELECT e.id, e.analysis_id, e.article_id, e.version_id, e.model, e.generated_text, e.approved_text, e.status, e.reason,
+                           e.reviewed_at, e.created_at, a.label AS article_label, a.text AS article_text, d.title AS document_title, d.legal_status, d.is_demo
+                    FROM explanation_reviews e JOIN articles a ON a.id=e.article_id JOIN documents d ON d.id=a.document_id
+                    WHERE e.status=? ORDER BY e.id LIMIT 200""", (status,)))
+    from ..analysis import claim_support
+    for e in out:
+        level, reason = claim_support(e["generated_text"], e["article_text"])
+        e["auto_check"] = {"level": level, "reason": reason}  # إرشاد للمراجع فقط، لا يغني عن حكمه
+    return out
+
+
+class ExplanationDecision(BaseModel):
+    decision: str            # approve | edit | reject
+    text: str | None = Field(default=None, max_length=4000)
+    reason: str = Field(min_length=5, max_length=1000)
+
+
+@router.post("/explanations/{eid}")
+def review_explanation(eid: int, body: ExplanationDecision, user=Depends(require("explanations.review"))):
+    e = q1("SELECT * FROM explanation_reviews WHERE id=?", (eid,))
+    if not e:
+        raise HTTPException(404, "غير موجود")
+    if e["status"] != "pending":
+        raise HTTPException(400, "رُوجع هذا الشرح سابقاً")
+    if body.decision not in ("approve", "edit", "reject"):
+        raise HTTPException(400, "قرار غير معروف")
+    if body.decision == "edit" and not (body.text or "").strip():
+        raise HTTPException(400, "اكتب النص المعدل")
+    status = {"approve": "approved", "edit": "edited", "reject": "rejected"}[body.decision]
+    text = e["generated_text"] if status == "approved" else (body.text.strip() if status == "edited" else None)
+    with tx() as c:
+        c.execute("UPDATE explanation_reviews SET status=?, approved_text=?, reviewer_id=?, reason=?, reviewed_at=? WHERE id=?",
+                  (status, text, user["id"], body.reason, library.now_iso(), eid))
+    audit(user["id"], "explanation." + status, f"explanation:{eid}", body.reason)
+    return {"id": eid, "status": status}
+
+
 @router.get("/library-status")
 def library_status(user=Depends(require("content.edit"))):
     """أرقام فعلية من قاعدة البيانات عن المكتبة، لكل مجال. لا تقديرات."""

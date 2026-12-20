@@ -240,12 +240,34 @@ def analyze(case_id: int, user=Depends(current_user)):
     c = own_case(case_id, user)
     check_and_count(user, "analyses")
     result = analysis.run_analysis(c, user)
+    pending = result.pop("_pending_explanations", [])
     with tx() as cx:
         cur = cx.execute("INSERT INTO analyses(case_id, owner_id, result_json, assessment) VALUES (?,?,?,?)",
                          (case_id, user["id"], json.dumps(result, ensure_ascii=False), result["assessment"]["code"]))
+        for p in pending:
+            cx.execute("INSERT INTO explanation_reviews(analysis_id, article_id, version_id, model, generated_text) VALUES (?,?,?,?,?)",
+                       (cur.lastrowid, p["article_id"], p["version_id"], result.get("model", ""), arabic.mask_pii(p["text"])))
         cx.execute("UPDATE cases SET status='analyzed', updated_at=datetime('now') WHERE id=?", (case_id,))
     _event(case_id, "analysis", "تم إجراء تحليل: " + result["assessment"]["text"])
     result["analysis_id"] = cur.lastrowid
+    return result
+
+
+def merge_reviewed_explanations(aid: int, result: dict) -> dict:
+    """يعرض الشرح فقط إذا اعتمده مراجع. الاقتباس وبيانات الوثيقة لا تتغير أبداً بالشرح."""
+    revs = {r["article_id"]: r for r in rows(q(
+        "SELECT article_id, status, approved_text, reviewed_at FROM explanation_reviews WHERE analysis_id=? ORDER BY id", (aid,)))}
+    for lt in result.get("legal_texts", []):
+        r = revs.get(lt.get("article_id"))
+        if not r or lt.get("explanation_status") != "pending_review":
+            continue
+        if r["status"] in ("approved", "edited"):
+            lt["explanation"] = r["approved_text"]
+            lt["explanation_status"] = "human_reviewed"
+            lt["explanation_note"] = "شرح راجعه واعتمده مراجع قانوني في " + (r["reviewed_at"] or "")[:10] + " — يبقى معلومة عامة لا رأياً في قضيتك"
+        elif r["status"] == "rejected":
+            lt["explanation"] = "رفض المراجع القانوني الشرح الآلي لهذه المادة. اعتمد على النص المقتبس."
+            lt["explanation_status"] = "human_rejected"
     return result
 
 
@@ -265,7 +287,7 @@ def _own_analysis(aid: int, user: dict) -> dict:
 @router.get("/analyses/{aid}")
 def get_analysis(aid: int, user=Depends(current_user)):
     a = _own_analysis(aid, user)
-    result = json.loads(a["result_json"])
+    result = merge_reviewed_explanations(a["id"], json.loads(a["result_json"]))
     case = dict(q1("SELECT * FROM cases WHERE id=?", (a["case_id"],)))
     dom = (analysis.case_domains(case) or [None])[0]
     current = role_label(dom, analysis.case_role(case))
@@ -325,7 +347,7 @@ def shared(token: str):
     a = q1("SELECT a.result_json, a.created_at, c.title FROM analyses a JOIN cases c ON c.id=a.case_id WHERE a.id=?", (data["aid"],))
     if not a:
         raise HTTPException(404, "غير موجود")
-    res = json.loads(a["result_json"])
+    res = merge_reviewed_explanations(data["aid"], json.loads(a["result_json"]))
     res.pop("facts", None)  # لا نعرض وقائع المستخدم التفصيلية في الرابط المشترك
     return {"title": a["title"], "created_at": a["created_at"], "result": res, "shared": True}
 

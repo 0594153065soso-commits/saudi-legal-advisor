@@ -29,9 +29,9 @@ PERMISSIONS: dict[str, set[str]] = {
     "lawyer": {"library.read", "case.own", "report.own", "file.upload", "compare.use", "analysis.annotate"},
     "company": {"library.read", "case.own", "report.own", "file.upload", "compare.use", "org.library"},
     "content_manager": {"library.read", "content.edit", "sources.manage", "judgments.manage"},
-    "reviewer": {"library.read", "content.edit", "content.approve", "judgments.manage", "citations.review"},
+    "reviewer": {"library.read", "content.edit", "content.approve", "judgments.manage", "citations.review", "explanations.review"},
     "admin": {"library.read", "content.edit", "content.approve", "sources.manage", "judgments.manage",
-              "citations.review", "users.manage", "plans.manage", "audit.read"},
+              "citations.review", "explanations.review", "users.manage", "plans.manage", "audit.read"},
 }
 
 

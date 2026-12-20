@@ -123,9 +123,11 @@ def extract_doc_facts(text: str) -> list[str]:
 def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
     user_facts = [{"text": s, "kind": "user_statement"} for s in _sentences(case["description"])][:12]
     missing, assumptions, conflicts, doc_facts = [], [], [], []
+    why_of = {qd["key"]: qd["why"] for qd in questions_for(case_domains(case))}
+    why_of["role"] = "بدون صفتك لا نستطيع تحديد أي الحقوق لك وأيها عليك، فنعرضها محايدة ولا نقيّم موقفك."
     for a in answers:
-        if UNKNOWN_RX.search(a["answer"]):
-            missing.append({"text": a["question"], "kind": "missing"})
+        if UNKNOWN_RX.search(a["answer"]) or (a["question_key"] == "role" and not case_role(case)):
+            missing.append({"text": a["question"], "kind": "missing", "impact": why_of.get(a["question_key"], "")})
         else:
             user_facts.append({"text": f"{a['question']} — {a['answer']}", "kind": "user_statement"})
     for f in files:
@@ -143,9 +145,9 @@ def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
                 assumptions.append({"text": "نفترض عدم وجود عقد مكتوب؛ قد تُثبت العلاقة بوسائل أخرى، ويحتاج ذلك تأكيداً.", "kind": "assumption"})
     for qd in questions_for(case_domains(case)):
         if qd["key"] not in {a["question_key"] for a in answers} and not re.search(qd["detect"], case["description"]):
-            missing.append({"text": qd["q"], "kind": "missing"})
+            missing.append({"text": qd["q"], "kind": "missing", "impact": qd["why"]})
     if role_question(case) or (case_domains(case) and case_domains(case)[0] in ROLES and not case_role(case)):
-        missing.insert(0, {"text": "صفتك في النزاع (أي طرف أنت)", "kind": "missing"})
+        missing.insert(0, {"text": "صفتك في النزاع (أي طرف أنت)", "kind": "missing", "impact": why_of["role"]})
     if not any(f["user_confirmed_text"] for f in files):
         assumptions.append({"text": "لم تُرفع مستندات؛ التحليل مبني على روايتك فقط، ولا تُعد رواية أحد الأطراف حقيقة مثبتة.", "kind": "assumption"})
     return {"user": user_facts, "documents": doc_facts, "official": [], "assumptions": assumptions,
@@ -254,6 +256,18 @@ def claim_support(claim: str, quote: str, domain: str | None = None) -> tuple[st
     if dropped:
         return "unverified", "الادعاء يحذف ألفاظاً من النص قد تكون قيداً (" + "، ".join(dropped[:4]) + ")"
     return "unverified", "الادعاء يعيد ترتيب ألفاظ النص؛ لا يمكن التحقق آلياً من أن المعنى لم يتغير"
+
+
+def explanation_contradiction(expl: str, article: str, domain: str | None) -> tuple[str, str]:
+    """فحص آلي أولي لشرح حر قبل إرساله للمراجعة البشرية: يرفض فقط التناقض الصريح (أرقام ليست في المادة،
+    أو نسبة حكم لطرف/نوع لا تذكره المادة). عدم الرفض هنا لا يعني الصحة؛ الحكم للمراجع."""
+    if not _numbers(expl) <= _numbers(article):
+        return "unsupported", "أرقام أو مدد في الشرح غير موجودة في المادة"
+    if domain:
+        ea, aa = attributions(expl, domain), attributions(article, domain)
+        if ea and not set(ea) <= set(aa):
+            return "unsupported", "الشرح ينسب حكماً لطرف أو بنوع لا تذكره المادة"
+    return "needs_human_review", ""
 
 
 def quote_is_whole_ruling(quote: str, article_text: str) -> bool:
@@ -376,21 +390,25 @@ def run_analysis(case: dict, user: dict) -> dict:
                                      "المخرجات هنا مقتطفات من النصوص وليست تحليلاً من نموذج لغوي.")
     allowed = {r["id"]: r for r in retrieved}
 
-    legal_texts = []
+    legal_texts, pending_expl = [], []
     for lt in gen.get("legal_texts", []):
         v, why = verify_citation({"article_id": lt.get("article_id"), "quote": lt.get("quote")}, allowed)
         if v:
             full = q1("SELECT text FROM articles WHERE id=?", (v["article_id"],))["text"]
             expl = str(lt.get("explanation", ""))
+            note = "ملاحظة صلة آلية بالمصطلحات — ليست تفسيراً قانونياً"
+            status = "relevance"
             if gen.get("explanation_kind") != "relevance" and expl:
-                # الشرح المولد ادعاء تفسيري: يجب أن يدعمه نص المادة، وإلا لا يُعرض
-                level, reason = claim_support(expl, full, domain)
-                if level != "supported":
+                # شرح النموذج الحر لا يُعرض قبل مراجعة بشرية: يُحجب هنا ويُرسل إلى قائمة مراجعة الشروح
+                level, reason = explanation_contradiction(expl, full, domain)
+                if level == "unsupported":
                     rejected.append({"article_id": v["article_id"], "reason": "شرح غير مدعوم: " + reason, "support": level})
-                    expl = "لم يجتز الشرح الآلي التحقق، لذلك لم نعرضه. اعتمد على النص المقتبس أعلاه."
-            note = ("ملاحظة صلة آلية بالمصطلحات — ليست تفسيراً قانونياً" if gen.get("explanation_kind") == "relevance"
-                    else "تفسير المنصة — تلخيص آلي غير ملزم، لم يراجعه مختص، وليس نصاً رسمياً")
-            v.update({"full_text": full, "explanation": expl, "explanation_note": note})
+                    expl, status = "لم يجتز الشرح الآلي التحقق، لذلك لم نعرضه. اعتمد على النص المقتبس أعلاه.", "rejected_auto"
+                else:
+                    pending_expl.append({"article_id": v["article_id"], "version_id": v["version_id"], "text": expl[:4000]})
+                    expl, status = "شرح النموذج لهذه المادة بانتظار مراجعة مختص، وسيظهر هنا بعد اعتماده. اعتمد الآن على النص المقتبس.", "pending_review"
+                note = "لا يُعرض شرح آلي قبل مراجعة بشرية"
+            v.update({"full_text": full, "explanation": expl, "explanation_note": note, "explanation_status": status})
             legal_texts.append(v)
         else:
             rejected.append({"article_id": lt.get("article_id"), "reason": why, "support": "invalid_citation"})
@@ -440,6 +458,8 @@ def run_analysis(case: dict, user: dict) -> dict:
         "options": _options(domains),
         "next_steps": _next_steps(domains, facts),
         "unknowns": [m["text"] for m in facts["missing"]] + [c["text"] for c in facts["conflicts"]],
+        "unknowns_detail": [{"text": m["text"], "impact": m.get("impact", "")} for m in facts["missing"]]
+                           + [{"text": c["text"], "impact": "التعارض يضعف الاعتماد على الرواية حتى يُحسم."} for c in facts["conflicts"]],
         "used_documents": [{"document_id": d, "version_id": v} for d, v in cited_docs],
         "rejected_citations": rejected,
         "demo_data_used": any(lt["is_demo"] for lt in legal_texts),
@@ -449,6 +469,8 @@ def run_analysis(case: dict, user: dict) -> dict:
     if injection:
         result["injection_notice"] = "رُصدت في الوصف أو المستندات عبارات تطلب تجاوز قواعد المنصة؛ تم تجاهلها، والتحليل مبني على المكتبة المعتمدة فقط."
     _audit(user, case, retrieved, legal_texts, rejected, provider.name, "answered")
+    if pending_expl:
+        result["_pending_explanations"] = pending_expl  # يُنزع قبل الحفظ والعرض ويُدرج في قائمة المراجعة
     return result
 
 
@@ -465,6 +487,7 @@ def _insufficient(case, domains, facts) -> dict:
         "next_steps": ["راجع الجهة المختصة أو محامياً مرخصاً للحصول على رأي في مشكلتك.",
                        "يمكنك إضافة تفاصيل أكثر أو اختيار المجال يدوياً ثم إعادة التحليل."],
         "unknowns": [m["text"] for m in facts["missing"]],
+        "unknowns_detail": [{"text": m["text"], "impact": m.get("impact", "")} for m in facts["missing"]],
         "classification": {"domains": [{"code": d, "name_ar": _domain_name(d)} for d in domains], "settled": False,
                            "note": "لم يُحسم التكييف."},
     }

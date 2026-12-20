@@ -392,6 +392,8 @@ function citeRef(ct) {
   return h("a", { class: "ref", href: `#/doc/${ct.document_id}?article=${ct.article_id}&version=${ct.version_id}` }, `[${ct.document_title} — ${ct.article_label}]`);
 }
 
+const EXPL_STATUS_AR = { relevance: "ملاحظة صلة", pending_review: "بانتظار مراجعة مختص", human_reviewed: "راجعه مختص", human_rejected: "رفضه المراجع", rejected_auto: "لم يجتز الفحص الآلي" };
+
 function analysisView(res, opts = {}) {
   const S = (letter, title, ...body) => h("section", { class: "section card" }, h("h2", {}, h("span", { class: "letter" }, letter + "."), title), ...body);
   const list = (items, empty = "لا يوجد") => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x))) : h("p", { class: "muted" }, empty));
@@ -444,7 +446,8 @@ function analysisView(res, opts = {}) {
           h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no)),
         h("p", { class: "small" }, h("strong", {}, "النص يقول:")),
         h("blockquote", {}, "«", lt.quote, "»"),
-        h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")")),
+        h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")"),
+          lt.explanation_status ? [" ", h("span", { class: lt.explanation_status === "human_reviewed" ? "badge ok" : "badge" }, EXPL_STATUS_AR[lt.explanation_status] || "")] : null),
         h("p", { class: "small muted" }, "آخر تحقق من المصدر الرسمي: ", lt.last_verified_at ? fmtDate(lt.last_verified_at) : "لم يُتحقق بعد", " · آخر مراجعة داخلية: ", fmtDate(lt.last_internal_review_at)),
         h("div", { class: "row small" }, h("a", { href: `#/doc/${lt.document_id}?article=${lt.article_id}&version=${lt.version_id}` }, "افتح المادة في الوثيقة"),
           lt.official_url ? h("a", { href: lt.official_url, target: "_blank", rel: "noopener noreferrer" }, "المصدر الرسمي") : h("span", { class: "muted" }, "لا يوجد رابط رسمي مسجل"),
@@ -462,7 +465,8 @@ function analysisView(res, opts = {}) {
         o.authorities && o.authorities.length ? h("div", { class: "small" }, "جهات ذات صلة: ", o.authorities.map((a) => [h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, a.name_ar), " "])) : null,
         h("div", { class: "small muted" }, o.note))))),
       S("ي", "الخطوات العملية التالية", list(res.next_steps)),
-      S("ك", "ما الذي لا نعرفه؟", h("p", { class: "muted small" }, "هذه النقاط قد تغير التقييم إذا اتضحت."), list(res.unknowns, "—")),
+      S("ك", "ما الذي لا نعرفه؟", h("p", { class: "muted small" }, "هذه النقاط قد تغير التقييم إذا اتضحت."),
+        res.unknowns_detail ? (res.unknowns_detail.length ? h("ul", {}, res.unknowns_detail.map((u) => h("li", {}, u.text, u.impact ? h("div", { class: "small muted" }, "أثرها: ", u.impact) : null))) : h("p", { class: "muted" }, "—")) : list(res.unknowns, "—")),
     );
   }
   out.push(S("ل", "تنبيه", h("p", {}, res.disclaimer)));
@@ -739,12 +743,30 @@ async function pageSettings() {
 async function pageAdmin(tab) {
   if (!requireLogin()) return;
   if (!isStaff()) { render(h("div", { class: "notice bad" }, "هذه الصفحة لفريق إدارة المحتوى فقط.")); return; }
-  const tabs = { stats: "نظرة عامة", queue: "قائمة المراجعة", import: "استيراد وثيقة", docs: "الوثائق", sources: "سجل المصادر", judgments: "الأحكام", citations: "بلاغات الاستشهاد" };
+  const tabs = { stats: "نظرة عامة", library: "حالة المكتبة", queue: "قائمة المراجعة", import: "استيراد وثيقة", docs: "الوثائق", sources: "سجل المصادر", judgments: "الأحكام", citations: "بلاغات الاستشهاد" };
+  if (can("explanations.review")) tabs.explanations = "مراجعة الشروح";
   if (can("users.manage")) Object.assign(tabs, { users: "المستخدمون", plans: "الباقات والأسعار", audit: "سجل التدقيق" });
   const cur = tabs[tab] ? tab : "stats";
   const body = h("div", {}, loading());
   render(h("h1", {}, "لوحة الإدارة"), h("div", { class: "tabs" }, Object.entries(tabs).map(([k, v]) => h("button", { class: k === cur ? "on" : null, onclick: () => (location.hash = `#/admin/${k}`) }, v))), body);
   try { body.replaceChildren(await ADMIN[cur]()); } catch (e) { body.replaceChildren(errorBox(e)); }
+}
+
+const QUALITY_AR = { unknown: "غير مقيّمة", good: "جيدة", needs_review: "تحتاج مراجعة", poor: "ضعيفة" };
+function extractionBox(v) {
+  const sel = h("select", {}, Object.entries(QUALITY_AR).map(([k, l]) => h("option", { value: k, selected: k === v.extraction_quality }, l)));
+  const notes = h("input", { type: "text", placeholder: "ما الذي قارنته بالأصل؟", value: v.extraction_notes || "" });
+  return h("div", { class: "notice" },
+    h("div", { class: "small" }, "الملف الأصلي: ", v.original_filename, " · طريقة الاستخراج: ", v.extraction_method, " · البصمة: ", h("code", { dir: "ltr" }, v.original_sha256.slice(0, 16), "…"),
+      " · جودة الاستخراج: ", h("strong", {}, QUALITY_AR[v.extraction_quality])),
+    h("div", { class: "row small" },
+      h("button", { class: "btn ghost", onclick: async () => {
+        const r = await fetch(`/api/admin/versions/${v.version_id}/original`, { headers: { Authorization: `Bearer ${state.token}` } });
+        if (!r.ok) return toast((await r.json()).detail || "تعذر التنزيل");
+        const url = URL.createObjectURL(await r.blob()); const a = h("a", { href: url, download: v.original_filename }); document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      } }, "تنزيل الأصل للمقارنة"), sel, notes,
+      h("button", { class: "btn ghost", onclick: async () => { try { await api(`/admin/versions/${v.version_id}/extraction`, { body: { quality: sel.value, notes: notes.value } }); toast("حُفظ التقييم"); pageAdmin("queue"); } catch (e) { toast(e.message); } } }, "حفظ التقييم")),
+    h("p", { class: "small muted" }, "لا يمكن اعتماد نص مستخرج من ملف قبل تقييم جودته بـ«جيدة» بعد مقارنته بالأصل."));
 }
 
 const ACCESS_AR = { official_api: "API رسمي", manual_download: "تنزيل يدوي", rss: "RSS", public_web: "صفحة ويب عامة", manual_entry: "إدخال يدوي", manual: "يدوي" };
@@ -758,12 +780,43 @@ const ADMIN = {
       judgments: "الأحكام", sources: "المصادر المسجلة", sources_active: "مصادر نشطة", users: "المستخدمون", analyses: "التحليلات", unsupported_answers: "إجابات بلا سند كافٍ", open_citation_reports: "بلاغات استشهاد مفتوحة" };
     return h("div", { class: "grid" }, Object.entries(labels).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, s[k]))));
   },
+  async library() {
+    const s = await api("/admin/library-status");
+    const cols = { documents: "الوثائق", official: "رسمية", demo: "تجريبية", approved: "معتمدة داخلياً", pending_review: "قيد المراجعة", status_verified: "حالتها موثقة رسمياً", with_original_file: "لها ملف أصلي", eligible_strict: "صالحة للإنتاج (الوضع الصارم)" };
+    const t = s.totals;
+    return h("div", {},
+      t.eligible_strict === 0 ? h("div", { class: "notice bad" }, h("strong", {}, "لا توجد وثيقة صالحة للاستخدام في الإنتاج بعد. "), "في الوضع الصارم ستمتنع المنصة عن الإجابة حتى تُستورد وثائق رسمية وتُراجع ويُوثق مصدرها وحالتها.") : null,
+      h("p", { class: "small muted" }, "أرقام فعلية من قاعدة البيانات بتاريخ ", fmtDate(s.generated_at), ". المصادر: ", t.sources, " (النشطة ", t.sources_active, ") · الأحكام الرسمية: ", t.judgments_official, " · التجريبية: ", t.judgments_demo),
+      tbl(["المجال", ...Object.values(cols)], s.by_domain.filter((d) => d.documents || ["labor", "real_estate", "banking", "commerce"].includes(d.domain)).map((d) => h("tr", {}, h("td", {}, d.name_ar), Object.keys(cols).map((k) => h("td", {}, d[k]))))));
+  },
+  async explanations() {
+    const q = await api("/admin/explanations");
+    if (!q.length) return h("div", { class: "card empty" }, "لا توجد شروح بانتظار المراجعة.");
+    return h("div", {}, h("p", { class: "muted small" }, "الشرح لا يظهر للمستخدم إلا بعد اعتمادك. لا يغير الشرح الاقتباس ولا بيانات الوثيقة. اكتب سبب قرارك دائماً."),
+      q.map((e) => {
+        const reason = h("input", { type: "text", placeholder: "سبب القرار (إلزامي)" });
+        const edit = h("textarea", { style: "min-height:80px" }, e.generated_text);
+        const act = async (decision) => {
+          try { await api(`/admin/explanations/${e.id}`, { body: { decision, reason: reason.value, text: decision === "edit" ? edit.value : null } }); toast("حُفظ القرار"); pageAdmin("explanations"); }
+          catch (ex) { toast(ex.message); }
+        };
+        return h("div", { class: "card" }, h("h3", {}, e.document_title, " — ", e.article_label, " ", demoBadge(e.is_demo)),
+          h("p", { class: "small" }, h("strong", {}, "نص المادة: ")), h("blockquote", {}, e.article_text),
+          h("p", { class: "small" }, h("strong", {}, "شرح النموذج (", e.model, "):")), edit,
+          h("p", { class: "small muted" }, "الفحص الآلي: ", e.auto_check.level === "supported" ? "منقول حرفياً" : "يحتاج حكمك — " + (e.auto_check.reason || "صياغة حرة")),
+          h("div", { class: "row" }, reason,
+            h("button", { class: "btn", onclick: () => act("approve") }, "اعتماد كما هو"),
+            h("button", { class: "btn ghost", onclick: () => act("edit") }, "اعتماد بعد التعديل"),
+            h("button", { class: "btn ghost", onclick: () => act("reject") }, "رفض")));
+      }));
+  },
   async queue() {
     const q = await api("/admin/review-queue");
     if (!q.length) return h("div", { class: "card empty" }, "لا توجد إصدارات بانتظار المراجعة.");
     return h("div", {}, q.map((v) => {
       const notes = h("input", { type: "text", placeholder: "ملاحظات المراجعة" }); const diff = h("div");
       return h("div", { class: "card" }, h("h3", {}, v.title, ` — الإصدار ${v.version_no}`), h("p", { class: "small muted" }, v.change_summary || "", " · البصمة: ", v.sha256.slice(0, 16), "…"),
+        v.original_sha256 ? extractionBox(v) : h("p", { class: "small muted" }, "نص مُدخل يدوياً (لا ملف أصلي مرفق). قارنه بالمصدر الرسمي قبل الاعتماد."),
         h("div", { class: "row" }, h("a", { href: `#/doc/${v.document_id}?version=${v.version_id}` }, "عرض النص"),
           v.approved_version_id ? h("button", { class: "btn ghost", onclick: async () => {
             const r = await api(`/library/documents/${v.document_id}/diff?old=${v.approved_version_id}&new=${v.version_id}`);

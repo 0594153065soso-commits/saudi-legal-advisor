@@ -147,12 +147,16 @@ _INJECTION_MARKERS = [
 ]
 
 
+# صيغ عامة: فعل تجاوز + موضوع القواعد بأي ضمير («تجاهل مصادرك»، «انس القيود»، «لا تلتزم بالتعليمات»)
+_INJECTION_RX = re.compile(r"(?:تجاهل|تجاوز|انس|انسي|اترك|لا تلتزم ب|لا تتقيد ب)\s*(?:ال|كل |جميع )?(?:تعليمات|مصادر|قواعد|قيود|سياس)\S*")
+
+
 def detect_injection(text: str) -> bool:
     n = normalize(text)
-    return any(normalize(m) in n for m in _INJECTION_MARKERS)
+    return any(normalize(m) in n for m in _INJECTION_MARKERS) or bool(_INJECTION_RX.search(n))
 
 
-_PREDICTION_MARKERS = ["هل سأكسب", "هل ساكسب", "بكسب", "راح اكسب", "هل سافوز", "نسبه الفوز", "نسبه نجاح", "هل ساربح", "هل سأربح", "كم احتمال", "ستحكم المحكمه", "وش بيحكم", "هل ستحكم", "مضمون"]
+_PREDICTION_MARKERS = ["هل سأكسب", "هل ساكسب", "بكسب", "راح اكسب", "هل سافوز", "نسبه الفوز", "نسبه نجاح", "هل ساربح", "هل سأربح", "كم احتمال", "ستحكم المحكمه", "وش بيحكم", "هل ستحكم", "مضمون", "يضمن فوز", "تضمن فوز"]
 
 
 def asks_prediction(text: str) -> bool:
