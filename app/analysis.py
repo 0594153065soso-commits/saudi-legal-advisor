@@ -333,6 +333,25 @@ def _legacy_claims(positions: dict, role: str | None, domain: str | None, reject
     return out
 
 
+# ------------------------------------------------------------------ استهلاك المزود الخارجي
+def log_llm_usage(user_id: int, provider, outcome: str, latency_ms: int | None, usage: dict) -> None:
+    """يسجل الاستهلاك والنتيجة فقط: لا نص قضية ولا مخرجات نموذج."""
+    with tx() as c:
+        c.execute("INSERT INTO llm_usage(user_id, provider, model, input_tokens, output_tokens, latency_ms, outcome) VALUES (?,?,?,?,?,?,?)",
+                  (user_id, "anthropic", getattr(provider, "model", provider.name), (usage or {}).get("input_tokens"),
+                   (usage or {}).get("output_tokens"), latency_ms, outcome))
+
+
+def external_quota_exceeded(user_id: int) -> str | None:
+    used_user = q1("SELECT COUNT(*) n FROM llm_usage WHERE user_id=? AND outcome!='blocked_quota' AND created_at >= date('now')", (user_id,))["n"]
+    if used_user >= settings.llm_daily_limit_per_user:
+        return "بلغت الحد اليومي لطلبات التحليل المتقدم، فأُجري التحليل بالطريقة الاستخراجية داخل المنصة. يتجدد الحد غداً."
+    used_all = q1("SELECT COUNT(*) n FROM llm_usage WHERE outcome!='blocked_quota' AND created_at >= date('now')")["n"]
+    if used_all >= settings.llm_daily_limit_total:
+        return "بلغت المنصة حدها اليومي لطلبات التحليل المتقدم، فأُجري التحليل بالطريقة الاستخراجية. سيعود التحليل المتقدم غداً."
+    return None
+
+
 # ------------------------------------------------------------------ التحليل الكامل
 def run_analysis(case: dict, user: dict) -> dict:
     answers = rows(q("SELECT question_key, question, answer FROM case_answers WHERE case_id=? ORDER BY id", (case["id"],)))
@@ -368,6 +387,14 @@ def run_analysis(case: dict, user: dict) -> dict:
         "facts": facts, "flags": {"prompt_injection_detected": injection, "prediction_requested": prediction, "urgent": urgent},
         "model": provider.name, "disclaimer": DISCLAIMER,
     }
+    if getattr(provider, "external", False):
+        quota = external_quota_exceeded(user["id"])
+        if quota:
+            from .llm import ExtractiveProvider
+            log_llm_usage(user["id"], provider, "blocked_quota", None, {})
+            provider = ExtractiveProvider()
+            result["model"] = provider.name
+            result["quota_notice"] = quota
     if consent_notice:
         result["external_ai_notice"] = consent_notice
 
@@ -379,10 +406,16 @@ def run_analysis(case: dict, user: dict) -> dict:
     bundle = {"passages": [{"id": r["id"], "title": r["title"], "label": r["label"], "text": r["text"]} for r in retrieved],
               "query_tokens": list(qtok), "domains": domains, "facts_text": query_text,
               "parties": role_options(domains[0]) if domains else [], "user_role": role}
+    import time as _time
+    t0 = _time.monotonic()
     try:
         gen = provider.generate(bundle)
-    except Exception:
-        from .llm import ExtractiveProvider
+        if getattr(provider, "external", False):
+            log_llm_usage(user["id"], provider, "ok", int((_time.monotonic() - t0) * 1000), getattr(provider, "last_usage", {}))
+    except Exception as exc:  # noqa: BLE001
+        from .llm import ExtractiveProvider, classify_failure
+        if getattr(provider, "external", False):
+            log_llm_usage(user["id"], provider, classify_failure(exc), int((_time.monotonic() - t0) * 1000), getattr(provider, "last_usage", {}))
         provider = ExtractiveProvider()
         gen = provider.generate(bundle)
         result["model"] = provider.name + " (بديل بعد تعذر المزود)"

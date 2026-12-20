@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from .. import files as filesvc
 from .. import library
 from ..db import q, q1, rows, tx
+from ..config import settings
 from ..security import ROLES, audit, rate_limit, require
 
 router = APIRouter(prefix="/api/admin", tags=["الإدارة"], dependencies=[Depends(rate_limit)])
@@ -397,6 +398,18 @@ def review_explanation(eid: int, body: ExplanationDecision, user=Depends(require
                   (status, text, user["id"], body.reason, library.now_iso(), eid))
     audit(user["id"], "explanation." + status, f"explanation:{eid}", body.reason)
     return {"id": eid, "status": status}
+
+
+@router.get("/llm-usage")
+def llm_usage(days: int = 30, user=Depends(require("audit.read"))):
+    """الاستهلاك والتكلفة التقريبية بحسب الرموز. لا يحتوي محتوى أي قضية."""
+    days = max(1, min(days, 365))
+    since = f"-{days} days"
+    by_outcome = rows(q("SELECT outcome, COUNT(*) n FROM llm_usage WHERE created_at >= datetime('now', ?) GROUP BY outcome", (since,)))
+    by_day = rows(q("""SELECT date(created_at) day, COUNT(*) calls, COALESCE(SUM(input_tokens),0) input_tokens, COALESCE(SUM(output_tokens),0) output_tokens
+                       FROM llm_usage WHERE created_at >= datetime('now', ?) GROUP BY day ORDER BY day DESC""", (since,)))
+    return {"days": days, "by_outcome": by_outcome, "by_day": by_day,
+            "limits": {"per_user_daily": settings.llm_daily_limit_per_user, "total_daily": settings.llm_daily_limit_total, "timeout_seconds": settings.llm_timeout_seconds}}
 
 
 @router.get("/library-status")

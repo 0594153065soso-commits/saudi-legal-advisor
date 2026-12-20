@@ -29,6 +29,9 @@ class Settings:
     admin_password: str | None = field(default_factory=lambda: _env("ADMIN_PASSWORD"))
     # الوضع الصارم: لا تُستخدم في الإجابات إلا وثائق لها مصدر رسمي نشط وحالة نظامية موثقة. إلزامي في الإنتاج.
     strict_sources: bool = field(default_factory=lambda: _env("STRICT_SOURCES", "false").lower() == "true")
+    llm_timeout_seconds: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT_SECONDS", "45")))
+    llm_daily_limit_per_user: int = field(default_factory=lambda: int(_env("LLM_DAILY_LIMIT_PER_USER", "20")))
+    llm_daily_limit_total: int = field(default_factory=lambda: int(_env("LLM_DAILY_LIMIT_TOTAL", "500")))
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):

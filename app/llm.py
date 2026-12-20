@@ -158,11 +158,15 @@ class AnthropicProvider:
     external = True
     display_name = "Anthropic (Claude)"
 
-    def __init__(self, api_key: str, model: str):
-        import anthropic
-        self.client = anthropic.Anthropic(api_key=api_key)
+    def __init__(self, api_key: str, model: str, client=None):
+        if client is None:
+            import anthropic
+            # مهلة صريحة ومحاولة إعادة واحدة؛ لا يُطبع المفتاح في أي رسالة
+            client = anthropic.Anthropic(api_key=api_key, timeout=settings.llm_timeout_seconds, max_retries=1)
+        self.client = client
         self.model = model
         self.name = f"anthropic:{model}"
+        self.last_usage: dict = {}
 
     def generate(self, bundle: dict) -> dict:
         esc = lambda x: html.escape(str(x), quote=True)  # يمنع النصوص من إغلاق الوسوم أو حقن وسوم جديدة
@@ -181,13 +185,45 @@ class AnthropicProvider:
             model=self.model, max_tokens=4000, system=SYSTEM_PROMPT,
             messages=[{"role": "user", "content": user}],
         )
+        u = getattr(msg, "usage", None)
+        self.last_usage = {"input_tokens": getattr(u, "input_tokens", None), "output_tokens": getattr(u, "output_tokens", None)}
         text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
-        m = re.search(r"\{.*\}", text, re.S)
-        data = json.loads(m.group(0)) if m else {}
-        data.setdefault("legal_texts", [])
-        data.setdefault("claims", [])
-        data["model"] = self.name
-        return data
+        return parse_model_json(text, self.name)
+
+
+class InvalidModelResponse(Exception):
+    """استجابة النموذج ليست JSON صالحاً بالشكل المطلوب. لا تُعرض استجابة ناقصة كأنها مكتملة."""
+
+
+def parse_model_json(text: str, model_name: str) -> dict:
+    m = re.search(r"\{.*\}", text or "", re.S)
+    if not m:
+        raise InvalidModelResponse("لا يوجد JSON في الاستجابة")
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError as e:
+        raise InvalidModelResponse("JSON غير صالح") from e
+    if not isinstance(data, dict) or not isinstance(data.get("legal_texts", []), list) or not isinstance(data.get("claims", []), list):
+        raise InvalidModelResponse("بنية غير متوقعة")
+    for lt in data.get("legal_texts", []):
+        if not isinstance(lt, dict):
+            raise InvalidModelResponse("عنصر نص غير صالح")
+    data.setdefault("legal_texts", [])
+    data.setdefault("claims", [])
+    data["model"] = model_name
+    return data
+
+
+def classify_failure(exc: Exception) -> str:
+    """تصنيف الفشل لسجل الاستهلاك دون أي محتوى."""
+    n = type(exc).__name__.lower()
+    if isinstance(exc, InvalidModelResponse):
+        return "invalid_response"
+    if "timeout" in n:
+        return "timeout"
+    if "ratelimit" in n or "429" in str(getattr(exc, "status_code", "")):
+        return "rate_limited"
+    return "error"
 
 
 def external_ai_info() -> dict:
@@ -213,7 +249,10 @@ def check_model_ready() -> dict:
         m = anthropic.Anthropic(api_key=settings.anthropic_api_key).models.retrieve(settings.anthropic_model)
         return {"ok": True, "model": m.id}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "detail": f"{type(e).__name__}: {e}"[:300]}
+        detail = f"{type(e).__name__}: {e}"
+        if settings.anthropic_api_key:
+            detail = detail.replace(settings.anthropic_api_key, "[محجوب]")
+        return {"ok": False, "detail": detail[:300]}
 
 
 def get_provider() -> Provider:

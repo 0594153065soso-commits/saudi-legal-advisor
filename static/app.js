@@ -419,6 +419,7 @@ function analysisView(res, opts = {}) {
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
   if (res.external_ai_notice) out.push(h("div", { class: "notice" }, res.external_ai_notice));
   if (res.fallback_notice) out.push(h("div", { class: "notice warn" }, res.fallback_notice));
+  if (res.quota_notice) out.push(h("div", { class: "notice warn" }, res.quota_notice));
   if (res.facts && res.facts.pending_documents && res.facts.pending_documents.length) out.push(h("div", { class: "notice warn" }, "مستندات لم تُستخدم لأن نصها غير مؤكد: ", res.facts.pending_documents.join("، ")));
   if (res.prediction_notice) out.push(h("div", { class: "notice" }, res.prediction_notice));
   if (res.injection_notice) out.push(h("div", { class: "notice warn" }, res.injection_notice));
