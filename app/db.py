@@ -67,6 +67,20 @@ def migrate(conn: sqlite3.Connection | None = None) -> list[str]:
     return done
 
 
+def rollback(name: str, conn: sqlite3.Connection | None = None) -> None:
+    """يتراجع عن ترحيل واحد (الأخير فقط) بملف down المقابل. الترحيلات 001 و002 لا تراجع لها: الاستعادة من نسخة احتياطية."""
+    conn = conn or get_conn()
+    applied = [r[0] for r in conn.execute("SELECT name FROM schema_migrations ORDER BY name")]
+    if not applied or applied[-1] != name:
+        raise ValueError("يمكن التراجع عن آخر ترحيل مطبق فقط")
+    down = MIGRATIONS_DIR / "down" / name
+    if not down.exists():
+        raise ValueError("لا يوجد ملف تراجع لهذا الترحيل؛ استعد من نسخة احتياطية")
+    conn.executescript(down.read_text(encoding="utf-8"))
+    conn.execute("DELETE FROM schema_migrations WHERE name=?", (name,))
+    conn.commit()
+
+
 def q(sql: str, params=()) -> list[sqlite3.Row]:
     with _lock:
         return get_conn().execute(sql, params).fetchall()

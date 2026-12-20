@@ -15,6 +15,24 @@ STATIC = Path(__file__).resolve().parent.parent / "static"
 log = logging.getLogger("sla")
 
 
+class RedactSecretsFilter(logging.Filter):
+    """يحجب رموز المشاركة وأي token في مسارات الطلبات قبل كتابتها في سجلات الوصول."""
+    import re as _re
+    _rx = _re.compile(r"(/api/shared/)[^\s/?\"]+|((?:token|code|key)=)[^&\s\"]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        def red(v):
+            return self._rx.sub(lambda m: (m.group(1) or m.group(2)) + "[محجوب]", v) if isinstance(v, str) else v
+        record.msg = red(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(red(a) for a in record.args)
+        return True
+
+
+for _name in ("uvicorn.access", "uvicorn.error", "sla"):
+    logging.getLogger(_name).addFilter(RedactSecretsFilter())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.migrate()
