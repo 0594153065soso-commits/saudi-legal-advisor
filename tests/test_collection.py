@@ -41,11 +41,12 @@ def test_registry_seeded_and_idempotent(client):
     n_sources = q1("SELECT COUNT(*) n FROM sources")["n"]
     assert n_targets == len(reg.TARGETS)
     assert q1("SELECT COUNT(*) n FROM legal_sectors")["n"] == len(reg.SECTORS)
-    assert collector.sync_registry() == {"sectors": 0, "sources": 0, "targets": 0}, "إعادة المزامنة لا تكرر شيئاً"
+    assert collector.sync_registry() == {"sectors": 0, "sources": 0, "targets": 0, "urls_filled": 0}, "إعادة المزامنة لا تكرر شيئاً"
     assert q1("SELECT COUNT(*) n FROM sources")["n"] == n_sources
-    # لا رابط مخمَّن: الروابط المعروفة هي ما ورد نصاً في ملف التأسيس فقط
+    # لا رابط مخمَّن: الروابط المعروفة هي ما ورد نصاً في ملف التأسيس وما اكتُشف ببحث مقيد بنطاق هيئة الخبراء
     urls = {r["official_url"] for r in q("SELECT official_url FROM collection_targets WHERE official_url IS NOT NULL AND origin!='test'")}
-    assert urls == {reg.URL_ETRANS, reg.URL_ECOM, reg.URL_PDPL, "https://dgp.sdaia.gov.sa/wps/portal/pdp/knowledgecenter/details/GPDPL"}
+    assert urls == {reg.URL_ETRANS, reg.URL_ECOM, reg.URL_PDPL, "https://dgp.sdaia.gov.sa/wps/portal/pdp/knowledgecenter/details/GPDPL"} | set(reg.BOE_DISCOVERED.values())
+    assert all(u.startswith("https://laws.boe.gov.sa/") for u in reg.BOE_DISCOVERED.values())
     assert q1("SELECT COUNT(*) n FROM collection_targets WHERE official_url IS NULL AND status!='url_unknown' AND origin!='test'")["n"] == 0
 
 
@@ -175,9 +176,10 @@ def test_status_report_and_admin_endpoint(client):
     assert t["targets_downloaded"] == q1("SELECT COUNT(*) n FROM collection_targets WHERE status IN ('downloaded','duplicate')")["n"]
     assert t["official_approved"] == q1("""SELECT COUNT(*) n FROM documents d JOIN document_versions v ON v.id=d.current_version_id
                                             WHERE d.is_demo=0 AND v.review_status='approved'""")["n"]
+    # ما جُمع واعتُمد يكون اعتماداً آلياً موسوماً فقط (قرار D1)، لا اعتماداً بشرياً مدعى
     collected = q1("SELECT COUNT(*) n FROM documents d JOIN document_versions v ON v.id=d.current_version_id "
-                   "WHERE d.collection_target_id IS NOT NULL AND v.review_status='approved'")["n"]
-    assert collected == 0, "لا شيء مما جُمع آلياً معتمد"
+                   "WHERE d.collection_target_id IS NOT NULL AND v.review_status='approved' AND d.approval_mode!='auto_official'")["n"]
+    assert collected == 0, "لا شيء مما جُمع معتمد اعتماداً غير آلي"
     assert {s["code"] for s in rep["by_sector"]} == {s[0] for s in reg.SECTORS}
     a = admin_headers(client)
     r = client.get("/api/admin/collection-status", headers=a)

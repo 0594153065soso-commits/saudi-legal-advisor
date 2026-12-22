@@ -20,7 +20,7 @@ from typing import Callable
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
-from . import legal_registry as reg
+from . import auto_approval, legal_registry as reg
 from . import library
 from .db import q, q1, rows, tx
 
@@ -92,6 +92,13 @@ def sync_registry() -> dict:
                             (t["title"], t["sector_code"], t["expected_class"], t["expected_doc_type"], t["source_domain"],
                              t["official_url"], t["priority"], t["origin"], "pending" if t["official_url"] else "url_unknown"))
             added["targets"] += cur.rowcount
+        for t in reg.TARGETS:
+            if t["official_url"]:
+                # تعبئة رابط اكتُشف لاحقاً لهدف لم يكن له رابط (لا يمس هدفاً جُمع أو له رابط)
+                cur = c.execute("""UPDATE collection_targets SET official_url=?, status='pending', last_error=NULL
+                                   WHERE title=? AND sector_code=? AND official_url IS NULL AND status='url_unknown' AND document_id IS NULL""",
+                                (t["official_url"], t["title"], t["sector_code"]))
+                added["urls_filled"] = added.get("urls_filled", 0) + cur.rowcount
         for dt, cls in reg.DOC_TYPE_TO_CLASS.items():
             c.execute("UPDATE documents SET doc_class=? WHERE doc_type=? AND doc_class='unclassified'", (cls, dt))
     return added
@@ -109,7 +116,7 @@ def source_for_url(url: str) -> dict | None:
     """أطول نطاق مسجل يطابق مضيف الرابط (قائمة مغلقة)."""
     host = urlparse(url).hostname
     best = None
-    for s in rows(q("SELECT id, name_ar, allowed_domain, status FROM sources")):
+    for s in rows(q("SELECT id, name_ar, allowed_domain, status, source_kind FROM sources")):
         if _host_in(host, s["allowed_domain"]) and (best is None or len(s["allowed_domain"]) > len(best["allowed_domain"])):
             best = s
     return best
@@ -245,7 +252,7 @@ def _fail(target_id: int, status: str, err: str):
                   (status, library.now_iso(), err[:500], target_id))
 
 
-def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | None = None) -> dict:
+def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | None = None, acquired_via: str = "direct") -> dict:
     fetch = fetch or http_fetch
     run_id = run_id or new_run_id()
     t = q1("SELECT * FROM collection_targets WHERE id=?", (target_id,))
@@ -291,7 +298,8 @@ def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | Non
             c.execute("UPDATE collection_targets SET status='duplicate', document_id=?, attempts=attempts+1, last_attempt_at=?, last_error=NULL WHERE id=?",
                       (dup["document_id"], library.now_iso(), target_id))
         return {"status": "duplicate", "document_id": dup["document_id"]}
-    _log(run_id, "download", url, "ok", source_id=src["id"], target_id=target_id, http_status=r.status, nbytes=len(r.content), digest=digest)
+    _log(run_id, "download", url, "ok", source_id=src["id"], target_id=target_id, http_status=r.status, nbytes=len(r.content), digest=digest,
+         detail=f"من حزمة جمع نُزّلت خارج هذا الخادم في {r.headers.get('fetched_at')}" if acquired_via == "bundle" else None)
     mime, fname = detect_kind(r)
     text, method, err = extract(mime, fname, r.content)
     if err:
@@ -311,18 +319,28 @@ def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | Non
                   (t["expected_class"], t["sector_code"], src["name_ar"], target_id, doc_id))
         c.execute("""UPDATE collection_targets SET status='downloaded', document_id=?, attempts=attempts+1, last_attempt_at=?, last_error=?
                      WHERE id=?""", (doc_id, library.now_iso(), err, target_id))
+        c.execute("UPDATE documents SET acquired_via=? WHERE id=?", (acquired_via, doc_id))
     if err:
         library.set_extraction_quality(vid, "poor", err)
-    return {"status": "downloaded", "document_id": doc_id, "version_id": vid, "sha256": digest, "extraction": method, "extract_error": err}
+    # قرار المالك D1: اعتماد آلي من المصدر الرسمي بشروط صارمة، وإلا يبقى قيد المراجعة مع السبب
+    page_text = html_to_text(r.content) if mime == "text/html" else text
+    auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest)
+    with tx() as c:
+        res = f"معتمدة آلياً ({auto['status']})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
+        c.execute("UPDATE collection_targets SET auto_result=? WHERE id=?", (res[:1000], target_id))
+    _log(run_id, "auto_approval", url, "approved" if auto["approved"] else "pending", source_id=src["id"], target_id=target_id,
+         detail="؛ ".join(auto["reasons"]) or auto_approval.AUTO_LABEL)
+    return {"status": "downloaded", "document_id": doc_id, "version_id": vid, "sha256": digest, "extraction": method,
+            "extract_error": err, "auto_approved": auto["approved"], "auto_reasons": auto["reasons"], "legal_status": auto["status"]}
 
 
-def fetch_pending(fetch: Fetcher | None = None, limit: int = 50, delay: float = 1.0) -> dict:
+def fetch_pending(fetch: Fetcher | None = None, limit: int = 50, delay: float = 1.0, acquired_via: str = "direct") -> dict:
     run_id = new_run_id()
     out: dict[str, int] = {}
     ids = [r["id"] for r in q("""SELECT id FROM collection_targets WHERE status IN ('pending','failed') AND official_url IS NOT NULL
                                   ORDER BY priority, id LIMIT ?""", (limit,))]
     for tid in ids:
-        res = fetch_target(tid, fetch, run_id)
+        res = fetch_target(tid, fetch, run_id, acquired_via)
         out[res["status"]] = out.get(res["status"], 0) + 1
         if delay:
             time.sleep(delay)
@@ -369,6 +387,9 @@ def status_report() -> dict:
         "official_with_original": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id
                                         WHERE {official} AND v.original_sha256 IS NOT NULL"""),
         "official_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved}"),
+        "official_auto_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode='auto_official'"),
+        "official_pending_auto_rejected": n("SELECT COUNT(*) n FROM collection_targets WHERE auto_result LIKE 'قيد المراجعة%'"),
+        "acquired_via_bundle": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND d.acquired_via='bundle'"),
         "official_pending_review": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id
                                          WHERE {official} AND v.review_status='pending'"""),
         "official_repealed_or_amended": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND legal_status IN ('repealed','amended','expired')"),

@@ -68,6 +68,7 @@ function statusBadge(code, label) {
   const cls = code === "in_force" ? "ok" : code === "unverified" || code === "amended" ? "warn" : code === "draft" || code === "repealed" ? "bad" : "";
   return h("span", { class: "badge " + cls }, label || code);
 }
+const autoBadge = (mode) => (mode === "auto_official" ? h("span", { class: "badge", title: "أُخذ النص آلياً من الجهة الحكومية الرسمية واجتاز فحوصاً آلية، ولم يراجعه محامٍ" }, "اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ") : null);
 const demoBadge = (isDemo) => (isDemo ? h("span", { class: "badge warn", title: "نص مصاغ للتجربة وليس نصاً رسمياً" }, "بيانات تجريبية") : null);
 
 function logout(redirect = true) {
@@ -448,7 +449,7 @@ function analysisView(res, opts = {}) {
         h("h3", {}, "نقاط القوة"), res.strengths.length ? h("ul", {}, res.strengths.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد"),
         h("h3", {}, "نقاط الضعف والمخاطر"), res.weaknesses.length ? h("ul", {}, res.weaknesses.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد")),
       S("ز", "النصوص النظامية", res.legal_texts.map((lt) => h("div", { class: "cite" },
-        h("div", { class: "row" }, h("strong", {}, lt.document_title, " — ", lt.article_label), statusBadge(lt.legal_status, lt.legal_status_ar), demoBadge(lt.is_demo),
+        h("div", { class: "row" }, h("strong", {}, lt.document_title, " — ", lt.article_label), statusBadge(lt.legal_status, lt.legal_status_ar), demoBadge(lt.is_demo), autoBadge(lt.approval_mode),
           h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no)),
         h("p", { class: "small" }, h("strong", {}, "النص يقول:")),
         h("blockquote", {}, "«", lt.quote, "»"),
@@ -475,6 +476,7 @@ function analysisView(res, opts = {}) {
         res.unknowns_detail ? (res.unknowns_detail.length ? h("ul", {}, res.unknowns_detail.map((u) => h("li", {}, u.text, u.impact ? h("div", { class: "small muted" }, "أثرها: ", u.impact) : null))) : h("p", { class: "muted" }, "—")) : list(res.unknowns, "—")),
     );
   }
+  if (res.auto_approval_notice) out.push(h("div", { class: "notice" }, res.auto_approval_notice));
   out.push(S("ل", "تنبيه", h("p", {}, res.disclaimer)));
   out.push(h("p", { class: "muted small" }, "النموذج المستخدم: ", res.model, res.rejected_citations && res.rejected_citations.length ? ` · استُبعد ${res.rejected_citations.length} استشهاد لم يجتز التحقق` : ""));
   return out;
@@ -574,7 +576,7 @@ async function pageSearch() {
     try {
       const r = await api("/library/search?" + qs);
       out.replaceChildren(r.results.length ? h("div", {}, r.results.map((x) => h("div", { class: "cite" },
-        h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo)),
+        h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo), autoBadge(x.approval_mode)),
         h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text),
         x.match_reasons && x.match_reasons.length ? h("p", { class: "small muted" }, "سبب الظهور: ", x.match_reasons.join(" · ")) : null))) : h("div", { class: "notice warn" }, r.message),
         state.me ? null : h("p", { class: "muted small" }, "الزوار يرون 5 نتائج. سجّل الدخول لنتائج أكثر."));
@@ -598,7 +600,7 @@ async function pageDoc(id, params) {
       h("h1", {}, d.title), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null,
       h("div", { class: "card" }, h("dl", { class: "kv" },
         h("dt", {}, "النوع"), h("dd", {}, d.doc_type_ar), h("dt", {}, "الجهة المصدرة"), h("dd", {}, d.issuer), h("dt", {}, "الرقم"), h("dd", {}, d.doc_number || "—"),
-        h("dt", {}, "الحالة"), h("dd", {}, statusBadge(d.legal_status, d.legal_status_ar), d.status_evidence ? h("span", { class: "small muted" }, " السند: ", d.status_evidence) : null),
+        h("dt", {}, "الحالة"), h("dd", {}, statusBadge(d.legal_status, d.legal_status_ar), autoBadge(d.approval_mode), d.status_evidence ? h("span", { class: "small muted" }, " السند: ", d.status_evidence) : null),
         h("dt", {}, "تاريخ الإصدار"), h("dd", {}, fmtDate(d.issued_at)), h("dt", {}, "تاريخ النشر"), h("dd", {}, fmtDate(d.published_at)),
         h("dt", {}, "تاريخ النفاذ"), h("dd", {}, fmtDate(d.effective_at)), h("dt", {}, "آخر تعديل"), h("dd", {}, fmtDate(d.amended_at)),
         h("dt", {}, "آخر تحقق من المصدر الرسمي"), h("dd", {}, d.last_verified_at ? fmtDate(d.last_verified_at) : "لم يُتحقق بعد"),

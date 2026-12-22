@@ -111,6 +111,28 @@ URL_ETRANS = "https://laws.boe.gov.sa/BoeLaws/Laws/LawDetails/6f509360-2c39-4358
 URL_ECOM = "https://laws.boe.gov.sa/BoeLaws/Laws/LawDetails/360de590-0286-4fa5-a243-aa9100c31979/1"
 URL_PDPL = "https://laws.boe.gov.sa/boelaws/laws/lawdetails/b7cfae89-828e-4994-b167-adaa00e37188/1"
 
+# روابط رسمية اكتُشفت ببحث مقيد بنطاق laws.boe.gov.sa (2026-12-22). اكتشاف الرابط ليس جمعاً للوثيقة:
+# لا تُعد الوثيقة مجموعة إلا بعد تنزيل صفحتها فعلاً وحفظ بصمتها. استُبعد ما ظهر له أكثر من رابط محتمل
+# (نظام السجل التجاري، نظام المرافعات الشرعية) حتى يُحسم أيهما النافذ من الصفحة نفسها.
+_BOE = "https://laws.boe.gov.sa/BoeLaws/Laws/LawDetails/"
+BOE_DISCOVERED = {
+    "نظام العمل": _BOE + "08381293-6388-48e2-8ad2-a9a700f2aa94/1",
+    "نظام الشركات": _BOE + "a8376aea-1bc3-49d4-9027-aed900b555af/1",
+    "نظام الوساطة العقارية": _BOE + "f1bfd1f1-0c50-468e-b9a5-aeee008e493a/1",
+    "نظام التمويل العقاري": _BOE + "88254f6b-0311-4ed2-be96-a9a700f2d6f2/1",
+    "نظام المعاملات المدنية": _BOE + "655fdb42-8c96-422b-b8c4-b04f0095c94c/1",
+    "نظام التسجيل العيني للعقار": _BOE + "c9756bfb-ff81-4226-a820-ae8200dc074c/1",
+    "نظام ملكية الوحدات العقارية وفرزها وإدارتها": _BOE + "d19fbfe8-6517-4e8b-b06a-b09000cefe1b/1",
+    "نظام المحاكم التجارية": _BOE + "38334008-3b70-4c6c-b3af-aba3016a8061/1",
+    "نظام الإثبات": _BOE + "2716057c-c097-4bad-8e1e-ae1400c678d5/1",
+    "نظام التنفيذ": _BOE + "c81ba2f1-1bf1-443b-9b1c-a9a700f27110/1",
+    # الخدمات المصرفية والمالية
+    "نظام مراقبة البنوك": _BOE + "8f70dc63-dd9a-4734-9216-a9a700f2c78c/1",
+    "نظام مراقبة شركات التمويل": _BOE + "f53c97f5-d253-4828-89d4-a9a700f2d829/1",
+    "نظام الإيجار التمويلي": _BOE + "9b61c9c0-71e2-4096-a3da-a9a700f2d79a/1",
+    "نظام السوق المالية": _BOE + "50924f95-f74e-430e-820c-a9a700f1abfa/1",
+}
+
 TARGETS = [
     # تأسيس الدولة والاختصاص
     T("النظام الأساسي للحكم", "state", 2), T("نظام مجلس الوزراء", "state", 3), T("نظام مجلس الشورى", "state", 3),
@@ -220,6 +242,12 @@ TARGETS = [
     # المعاهدات
     T("الاتفاقيات والمعاهدات المنشورة في المركز الوطني للوثائق والمحفوظات", "treaties", 4, "binding_law", "treaty", domain="ncar.gov.sa"),
 ]
+
+for _t in TARGETS:
+    if not _t["official_url"] and _t["title"] in BOE_DISCOVERED and _t["source_domain"] == BOE:
+        _t["official_url"] = BOE_DISCOVERED[_t["title"]]
+_missing = set(BOE_DISCOVERED) - {t["title"] for t in TARGETS}
+assert not _missing, f"روابط مكتشفة بلا هدف مطابق: {_missing}"
 
 
 def target_key(t: dict) -> tuple[str, str]:

@@ -2,14 +2,17 @@
   python scripts/collect.py sync                       مزامنة القطاعات والجهات والوثائق المستهدفة (آمن للتكرار)
   python scripts/collect.py check-sources              محاولة وصول فعلية لكل جهة وتسجيل النتيجة
   python scripts/collect.py fetch [--limit N]          تنزيل الوثائق المستهدفة ذات الرابط المعروف (بعد robots.txt)
+  python scripts/collect.py fetch --bundle-out DIR     الجلب نفسه مع تسجيل كل استجابة رسمية في حزمة قابلة للنقل
+  python scripts/collect.py import-bundle DIR          استيراد حزمة سُجلت على جهاز آخر (تحقق من بصمة كل ملف ثم المسار نفسه)
   python scripts/collect.py report [--json F] [--md F] أرقام فعلية من قاعدة البيانات
-لا يعتمد أي وثيقة؛ كل ما يُنزّل يدخل «قيد المراجعة» وحالته «تحتاج إلى تحقق»."""
+ما يُنزّل يُعتمد آلياً فقط إن اجتاز شروط AUTO_APPROVAL_POLICY=official_source (app/auto_approval.py)، ويوسم
+«اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ». غير ذلك يبقى «قيد المراجعة» مع السبب."""
 import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import collector, db, seed  # noqa: E402
+from app import bundle, collector, db, seed  # noqa: E402
 
 
 def _arg(argv, name, default=None):
@@ -40,7 +43,18 @@ def main(argv):
     elif cmd == "check-sources":
         print(json.dumps(collector.check_sources(delay=float(_arg(argv, "--delay", "0.5"))), ensure_ascii=False))
     elif cmd == "fetch":
-        print(json.dumps(collector.fetch_pending(limit=int(_arg(argv, "--limit", "50"))), ensure_ascii=False))
+        out = _arg(argv, "--bundle-out")
+        fetcher = bundle.RecordingFetcher(out) if out else None
+        print(json.dumps(collector.fetch_pending(fetcher, limit=int(_arg(argv, "--limit", "200")),
+                                                 delay=float(_arg(argv, "--delay", "1.0"))), ensure_ascii=False))
+        if out:
+            print(f"الحزمة: {out} — انقل المجلد كاملاً (manifest.json و files/) ثم: python scripts/collect.py import-bundle <المجلد>")
+    elif cmd == "import-bundle":
+        if len(argv) < 3:
+            print("حدد مجلد الحزمة")
+            return 2
+        print(json.dumps(collector.fetch_pending(bundle.ReplayFetcher(argv[2]), limit=int(_arg(argv, "--limit", "500")), delay=0,
+                                                 acquired_via="bundle"), ensure_ascii=False))
     elif cmd == "report":
         rep = collector.status_report()
         if _arg(argv, "--json"):

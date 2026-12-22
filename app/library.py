@@ -283,7 +283,8 @@ def eligibility_clause(strict: bool | None = None) -> str:
     if settings.strict_sources if strict is None else strict:
         # الوضع الصارم (إلزامي في الإنتاج): مصدر رسمي نشط + رابط رسمي + حالة نظامية موثقة بسجل تحقق، ولا بيانات تجريبية.
         # مكتبة المؤسسة الخاصة مستثناة لأنها سياسات المؤسسة نفسها وتبقى معزولة بـ org_id.
-        base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND s.status='active' AND d.official_url IS NOT NULL"
+        base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND (s.status='active' OR (d.approval_mode='auto_official' AND s.status='needs_review'))"
+                 " AND d.official_url IS NOT NULL"
                  " AND d.legal_status IN ('in_force','amended') AND d.status_verified_at IS NOT NULL))")
     return base
 
@@ -346,7 +347,7 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         where += " AND d.legal_status=?"
         params.append(status)
     base = f"""SELECT a.id, a.document_id, a.version_id, a.article_no, a.label, a.text, d.title, d.issuer, d.doc_type,
-                     d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, v.version_no,
+                     d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, d.approval_mode, v.version_no,
                      v.review_status
               FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
               LEFT JOIN sources s ON s.id=d.source_id

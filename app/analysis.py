@@ -4,6 +4,7 @@ import json
 import re
 
 from . import arabic, library
+from .auto_approval import AUTO_LABEL
 from .config import settings
 from .db import q, q1, rows, tx
 from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
@@ -164,7 +165,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
     if aid not in allowed:
         return None, "المقطع لم يكن ضمن المقاطع المسترجعة"
     row = q1("""SELECT a.id, a.article_no, a.label, a.text, a.version_id, d.id AS document_id, d.title, d.issuer, d.official_url,
-                       d.legal_status, d.last_verified_at, d.last_internal_review_at, d.is_demo, d.doc_type, d.is_enabled, d.current_version_id,
+                       d.legal_status, d.last_verified_at, d.last_internal_review_at, d.is_demo, d.doc_type, d.is_enabled, d.current_version_id, d.approval_mode,
                        v.review_status, v.version_no, s.name_ar AS source_name
                 FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
                 LEFT JOIN sources s ON s.id=d.source_id WHERE a.id=?""", (aid,))
@@ -187,7 +188,8 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         "quote": quote, "official_url": row["official_url"], "legal_status": row["legal_status"],
         "legal_status_ar": library.LEGAL_STATUS[row["legal_status"]], "last_verified_at": row["last_verified_at"],
         "last_internal_review_at": row["last_internal_review_at"], "source_name": row["source_name"],
-        "is_demo": bool(row["is_demo"]),
+        "is_demo": bool(row["is_demo"]), "approval_mode": row["approval_mode"],
+        "approval_label": AUTO_LABEL if row["approval_mode"] == "auto_official" else "اعتمده مراجع بشري",
     }, None
 
 
@@ -498,6 +500,9 @@ def run_analysis(case: dict, user: dict) -> dict:
         "rejected_citations": rejected,
         "demo_data_used": any(lt["is_demo"] for lt in legal_texts),
     })
+    if any(lt.get("approval_mode") == "auto_official" for lt in legal_texts):
+        result["auto_approval_notice"] = (AUTO_LABEL + ". النصوص المستشهد بها أُخذت كما نشرتها الجهة الرسمية وتُعرض مع رابطها؛ "
+                                          "راجع الرابط الرسمي قبل الاعتماد عليها في إجراء مهم.")
     if prediction:
         result["prediction_notice"] = "لا نتنبأ بحكم المحكمة ولا نعطي نسب فوز؛ نعرض النصوص والعوامل التي قد تؤثر في الموقف فقط."
     if injection:
