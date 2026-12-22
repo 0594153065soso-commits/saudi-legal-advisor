@@ -22,7 +22,7 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: str
     password: str
-    mfa_code: str | None = Field(default=None, max_length=10)
+    mfa_code: str | None = Field(default=None, max_length=20)   # رمز TOTP من 6 أرقام أو رمز استرداد
 
 
 def _public_user(u: dict) -> dict:
@@ -49,6 +49,39 @@ def register(body: RegisterIn):
     return {"token": make_token(u["id"], u["role"]), "user": _public_user(u)}
 
 
+# ------------------------------------------------------------------ رموز استرداد التحقق بخطوتين (D10)
+RECOVERY_CODES_COUNT = 10
+
+
+def _rc_hash(code: str) -> str:
+    import hashlib
+    return hashlib.sha256(code.replace("-", "").strip().lower().encode()).hexdigest()
+
+
+def _new_recovery_codes(user_id: int) -> list[str]:
+    """يولد رموزاً جديدة ويُبطل السابقة. الرموز تُعرض مرة واحدة ولا تُخزن إلا مجزأة (80 بت عشوائية لكل رمز)."""
+    import secrets
+    codes = []
+    for _ in range(RECOVERY_CODES_COUNT):
+        raw = secrets.token_hex(5)
+        codes.append(f"{raw[:5]}-{raw[5:]}")
+    with tx() as c:
+        c.execute("DELETE FROM mfa_recovery_codes WHERE user_id=?", (user_id,))
+        c.executemany("INSERT INTO mfa_recovery_codes(user_id, code_hash) VALUES (?,?)", [(user_id, _rc_hash(x)) for x in codes])
+    return codes
+
+
+def _use_recovery_code(user_id: int, code: str) -> bool:
+    h = _rc_hash(code)
+    with tx() as c:
+        cur = c.execute("UPDATE mfa_recovery_codes SET used_at=datetime('now') WHERE user_id=? AND code_hash=? AND used_at IS NULL", (user_id, h))
+        return cur.rowcount == 1
+
+
+def _is_recovery_format(code: str) -> bool:
+    return not code.strip().isdigit()
+
+
 @router.post("/auth/login")
 def login(body: LoginIn):
     u = q1("SELECT * FROM users WHERE email=?", (body.email.strip().lower(),))
@@ -58,12 +91,18 @@ def login(body: LoginIn):
     if u["mfa_enabled"]:
         if not body.mfa_code:
             return {"mfa_required": True, "message": "أدخل رمز التحقق المكوّن من 6 أرقام من تطبيق المصادقة."}
-        step = totp_verify(decrypt(u["mfa_secret_enc"].encode()).decode(), body.mfa_code, u["mfa_last_step"])
-        if step is None:
-            audit(u["id"], "auth.mfa_failed", f"user:{u['id']}")
-            raise HTTPException(401, "رمز التحقق غير صحيح أو مستخدم سابقاً")
-        with tx() as c:
-            c.execute("UPDATE users SET mfa_last_step=? WHERE id=?", (step, u["id"]))
+        if _is_recovery_format(body.mfa_code):
+            if not _use_recovery_code(u["id"], body.mfa_code):
+                audit(u["id"], "auth.mfa_failed", f"user:{u['id']}", "recovery")
+                raise HTTPException(401, "رمز الاسترداد غير صحيح أو مستخدم سابقاً")
+            audit(u["id"], "auth.mfa_recovery_used", f"user:{u['id']}")
+        else:
+            step = totp_verify(decrypt(u["mfa_secret_enc"].encode()).decode(), body.mfa_code, u["mfa_last_step"])
+            if step is None:
+                audit(u["id"], "auth.mfa_failed", f"user:{u['id']}")
+                raise HTTPException(401, "رمز التحقق غير صحيح أو مستخدم سابقاً")
+            with tx() as c:
+                c.execute("UPDATE users SET mfa_last_step=? WHERE id=?", (step, u["id"]))
         mfa_ok = True
     out = {"token": make_token(u["id"], u["role"], mfa=mfa_ok), "user": _public_user(dict(u))}
     if u["role"] in STAFF_ROLES and not u["mfa_enabled"]:
@@ -105,7 +144,24 @@ def mfa_enable(body: MfaCodeIn, user=Depends(current_user)):
     with tx() as c:
         c.execute("UPDATE users SET mfa_enabled=1, mfa_enabled_at=datetime('now'), mfa_last_step=? WHERE id=?", (step, user["id"]))
     audit(user["id"], "auth.mfa_enabled", f"user:{user['id']}")
-    return {"ok": True, "token": make_token(user["id"], user["role"], mfa=True), "message": "فُعّل التحقق بخطوتين."}
+    codes = _new_recovery_codes(user["id"])
+    return {"ok": True, "token": make_token(user["id"], user["role"], mfa=True), "recovery_codes": codes,
+            "message": "فُعّل التحقق بخطوتين. احفظ رموز الاسترداد في مكان آمن؛ لن تُعرض مرة أخرى، وكل رمز يُستخدم مرة واحدة."}
+
+
+@router.post("/me/mfa/recovery-codes")
+def mfa_regenerate_codes(body: MfaDisableIn, user=Depends(current_user)):
+    """إعادة توليد رموز الاسترداد (تُبطل السابقة). تتطلب كلمة المرور ورمز التطبيق الحالي."""
+    u = q1("SELECT password_hash, mfa_secret_enc, mfa_enabled, mfa_last_step FROM users WHERE id=?", (user["id"],))
+    if not u["mfa_enabled"]:
+        raise HTTPException(400, "التحقق بخطوتين غير مفعل")
+    step = totp_verify(decrypt(u["mfa_secret_enc"].encode()).decode(), body.code, u["mfa_last_step"]) if verify_password(body.password, u["password_hash"]) else None
+    if step is None:
+        raise HTTPException(401, "كلمة المرور أو الرمز غير صحيح")
+    with tx() as c:
+        c.execute("UPDATE users SET mfa_last_step=? WHERE id=?", (step, user["id"]))
+    audit(user["id"], "auth.mfa_recovery_regenerated", f"user:{user['id']}")
+    return {"recovery_codes": _new_recovery_codes(user["id"])}
 
 
 @router.post("/me/mfa/disable")
@@ -117,6 +173,7 @@ def mfa_disable(body: MfaDisableIn, user=Depends(current_user)):
         raise HTTPException(401, "كلمة المرور أو الرمز غير صحيح")
     with tx() as c:
         c.execute("UPDATE users SET mfa_enabled=0, mfa_secret_enc=NULL, mfa_enabled_at=NULL, mfa_last_step=NULL WHERE id=?", (user["id"],))
+        c.execute("DELETE FROM mfa_recovery_codes WHERE user_id=?", (user["id"],))
     audit(user["id"], "auth.mfa_disabled", f"user:{user['id']}")
     return {"ok": True, "token": make_token(user["id"], user["role"], mfa=False)}
 
@@ -129,7 +186,8 @@ def me(user=Depends(current_user)):
     interests = [r["domain_code"] for r in q("SELECT domain_code FROM user_interests WHERE user_id=?", (user["id"],))]
     from ..security import PERMISSIONS
     return {"user": _public_user(user), "plan": dict(plan) if plan else None, "usage": usage, "interests": interests,
-            "permissions": sorted(PERMISSIONS.get(user["role"], set()))}
+            "permissions": sorted(PERMISSIONS.get(user["role"], set())),
+            "mfa_recovery_codes_left": q1("SELECT COUNT(*) n FROM mfa_recovery_codes WHERE user_id=? AND used_at IS NULL", (user["id"],))["n"]}
 
 
 class InterestsIn(BaseModel):

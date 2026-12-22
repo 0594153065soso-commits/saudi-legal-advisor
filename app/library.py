@@ -278,7 +278,8 @@ def eligibility_clause(strict: bool | None = None) -> str:
     """شرط أهلية الوثيقة للاستخدام في الإجابات. مصدر واحد للحقيقة يستخدمه البحث والتحقق من الاستشهاد.
     يتطلب جدولي d (documents) و s (sources، بربط LEFT JOIN)."""
     base = ("d.is_enabled=1 AND d.country='SA' AND d.doc_type!='draft' "
-            "AND d.legal_status NOT IN ('draft','repealed','expired') AND (s.id IS NULL OR s.status!='stopped')")
+            "AND d.legal_status NOT IN ('draft','repealed','expired') AND d.superseded_by_document_id IS NULL "
+            "AND d.repealed_by_document_id IS NULL AND (s.id IS NULL OR s.status!='stopped')")
     if settings.strict_sources if strict is None else strict:
         # الوضع الصارم (إلزامي في الإنتاج): مصدر رسمي نشط + رابط رسمي + حالة نظامية موثقة بسجل تحقق، ولا بيانات تجريبية.
         # مكتبة المؤسسة الخاصة مستثناة لأنها سياسات المؤسسة نفسها وتبقى معزولة بـ org_id.
@@ -353,6 +354,15 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     eligible = {r["id"]: dict(r) for r in q(base, params)}
     if not eligible:
         return []
+    ref = arabic.parse_article_ref(query)
+    exact: set[int] = set()
+    if ref:
+        for aid, r in eligible.items():
+            if r["article_no"] != ref["article_no"]:
+                continue
+            title_toks = set(arabic.tokens(r["title"]))
+            if not ref["title_hint"] or all(t in title_toks for t in ref["title_hint"]):
+                exact.add(aid)
     fts_q = " OR ".join('"' + t.replace('"', "") + '"*' for t in toks[:30])
     bm = {}
     try:
@@ -365,8 +375,10 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     sem = {k: v for k, v in sem.items() if k in eligible}
     max_bm = max(bm.values(), default=0) or 1.0
     scored = []
-    for aid in set(bm) | set(sem):
+    for aid in set(bm) | set(sem) | exact:
         s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0)
+        if aid in exact:
+            s = max(s, 0.5) + 1.0   # طلب صريح لمادة بعينها يتقدم على التشابه
         r = eligible[aid]
         # تكافؤ ما يُستخدم: لا نمنح الأحدث مرتبة أعلى تلقائياً؛ نعطي وزناً خفيفاً لحالة النفاذ المؤكدة والمجال
         if r["legal_status"] == "in_force":
@@ -384,8 +396,28 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     for s, aid in scored[:limit]:
         r = dict(eligible[aid])
         r["score"] = round(s, 4)
+        r["match_reasons"] = _match_reasons(r, toks, aid in exact, ref, bm.get(aid, 0) > 0, sem.get(aid, 0) > 0, domains_boost)
         out.append(r)
     return out
+
+
+def _match_reasons(r: dict, toks: list[str], is_exact: bool, ref: dict | None, by_text: bool, by_sem: bool,
+                   domains_boost: list[str] | None) -> list[str]:
+    """سبب اختيار المصدر، معروضاً للمستخدم (القسم 6 من الرسالة الثانية)."""
+    reasons = []
+    if is_exact:
+        reasons.append(f"رقم المادة المطلوب ({ref['article_no']})" + (" واسم الوثيقة" if ref and ref["title_hint"] else ""))
+    norm = arabic.normalize(r["text"]) + " " + " ".join(arabic.tokens(r["text"]))
+    hits = [t for t in toks if len(t) > 2 and t in norm][:4]
+    if by_text and hits:
+        reasons.append("كلمات مطابقة: " + "، ".join(hits))
+    if by_sem:
+        reasons.append("تقارب في المعنى مع سؤالك")
+    if domains_boost and r.get("domain_code") in domains_boost:
+        reasons.append("من مجال المسألة")
+    if r.get("legal_status") == "in_force":
+        reasons.append("حالتها نافذة بتحقق مسجل")
+    return reasons or ["أقرب نتيجة متاحة"]
 
 
 def neighbours(article: dict) -> list[dict]:
@@ -439,7 +471,35 @@ def document_detail(doc_id: int, version_id: int | None = None) -> dict | None:
                           UNION SELECT l.relation, d2.id, d2.title FROM document_links l JOIN documents d2 ON d2.id=l.from_document_id WHERE l.to_document_id=?""", (doc_id, doc_id)))
     d["doc_type_ar"] = DOC_TYPES.get(d["doc_type"], d["doc_type"])
     d["legal_status_ar"] = LEGAL_STATUS.get(d["legal_status"], d["legal_status"])
+    d["chain"] = document_chain(doc_id)
     return d
+
+
+CHAIN_LABELS = {"amends": "تعدّل", "amended_by": "عُدّلت بـ", "repealed_by": "أُلغيت بـ", "repeals": "تلغي",
+                "superseded_by": "حلّت محلها", "supersedes": "تحل محل"}
+
+
+def document_chain(doc_id: int) -> list[dict]:
+    """سلسلة التعديل والإلغاء والاستبدال في الاتجاهين، لتتبع أي نص هو الساري (القسم 6)."""
+    d = q1("SELECT amends_document_id, repealed_by_document_id, superseded_by_document_id FROM documents WHERE id=?", (doc_id,))
+    if not d:
+        return []
+    out = []
+
+    def add(rel, rs):
+        for r in rs:
+            if r and r["id"] != doc_id:
+                out.append({"relation": rel, "relation_ar": CHAIN_LABELS[rel], "id": r["id"], "title": r["title"],
+                            "legal_status": r["legal_status"], "legal_status_ar": LEGAL_STATUS.get(r["legal_status"])})
+    one = lambda i: [q1("SELECT id, title, legal_status FROM documents WHERE id=? AND is_enabled=1 AND org_id IS NULL", (i,))] if i else []
+    many = lambda col: rows(q(f"SELECT id, title, legal_status FROM documents WHERE {col}=? AND is_enabled=1 AND org_id IS NULL", (doc_id,)))
+    add("amends", one(d["amends_document_id"]))
+    add("amended_by", many("amends_document_id"))
+    add("repealed_by", one(d["repealed_by_document_id"]))
+    add("repeals", many("repealed_by_document_id"))
+    add("superseded_by", one(d["superseded_by_document_id"]))
+    add("supersedes", many("superseded_by_document_id"))
+    return out
 
 
 def to_json(x) -> str:

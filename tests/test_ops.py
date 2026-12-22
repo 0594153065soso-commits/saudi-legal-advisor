@@ -64,6 +64,8 @@ def test_migrations_apply_rollback_and_reapply(tmp_path):
     conn.commit()
     with pytest.raises(ValueError):
         db.rollback("003_party_roles.sql", conn)  # ليس الأخير
+    db.rollback("006_release_hardening.sql", conn)
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='mfa_recovery_codes'").fetchone()[0] == 0
     db.rollback("005_legal_collection.sql", conn)
     assert "doc_class" not in cols("documents") and "terms_url" not in cols("sources")
     db.rollback("004_library_governance.sql", conn)
@@ -73,7 +75,7 @@ def test_migrations_apply_rollback_and_reapply(tmp_path):
     assert "user_role" not in cols("cases")
     with pytest.raises(ValueError):
         db.rollback("002_review_fixes.sql", conn)  # لا ملف تراجع: الاستعادة من نسخة
-    assert db.migrate(conn) == ["003_party_roles.sql", "004_library_governance.sql", "005_legal_collection.sql"]
+    assert db.migrate(conn) == ["003_party_roles.sql", "004_library_governance.sql", "005_legal_collection.sql", "006_release_hardening.sql"]
     assert "mfa_enabled" in cols("users") and "doc_class" in cols("documents")
 
 

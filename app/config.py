@@ -24,6 +24,8 @@ class Settings:
     max_upload_mb: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_MB", "10")))
     file_retention_days: int = field(default_factory=lambda: int(_env("FILE_RETENTION_DAYS", "90")))
     rate_limit_per_minute: int = field(default_factory=lambda: int(_env("RATE_LIMIT_PER_MINUTE", "60")))
+    # memory: لكل عملية (نسخة واحدة) · db: مشترك بين العمليات على الخادم نفسه عبر قاعدة البيانات
+    rate_limit_backend: str = field(default_factory=lambda: _env("RATE_LIMIT_BACKEND", "memory"))
     seed_demo_data: bool = field(default_factory=lambda: _env("SEED_DEMO_DATA", "true").lower() == "true")
     admin_email: str | None = field(default_factory=lambda: _env("ADMIN_EMAIL"))
     admin_password: str | None = field(default_factory=lambda: _env("ADMIN_PASSWORD"))

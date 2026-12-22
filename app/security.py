@@ -145,11 +145,27 @@ def audit(actor_id: int | None, action: str, target: str, details: str = ""):
 _hits: dict[str, deque] = defaultdict(deque)
 
 
+def _db_hit(key: str, now: float) -> int:
+    """عداد نافذة دقيقة مشترك بين العمليات (SQLite). يعيد عدد الطلبات في النافذة الحالية بعد احتساب هذا الطلب."""
+    window = int(now // 60)
+    with tx() as c:
+        c.execute("INSERT INTO rate_limit_hits(key, window_start, hits) VALUES (?,?,1) "
+                  "ON CONFLICT(key, window_start) DO UPDATE SET hits=hits+1", (key, window))
+        n = c.execute("SELECT hits FROM rate_limit_hits WHERE key=? AND window_start=?", (key, window)).fetchone()[0]
+        if window % 10 == 0:
+            c.execute("DELETE FROM rate_limit_hits WHERE window_start < ?", (window - 2,))
+    return n
+
+
 def rate_limit(request: Request):
     parts = request.url.path.strip("/").split("/")
     group = parts[1] if len(parts) > 1 else parts[0]
     key = (request.client.host if request.client else "x") + ":" + group
     now = time.time()
+    if settings.rate_limit_backend == "db":
+        if _db_hit(key, now) > settings.rate_limit_per_minute:
+            raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
+        return
     dq = _hits[key]
     while dq and now - dq[0] > 60:
         dq.popleft()
@@ -160,6 +176,11 @@ def rate_limit(request: Request):
 
 def reset_rate_limits():
     _hits.clear()
+    try:
+        with tx() as c:
+            c.execute("DELETE FROM rate_limit_hits")
+    except Exception:  # noqa: BLE001 — قبل تطبيق الترحيل
+        pass
 
 
 # ---------- تشفير الملفات أثناء التخزين ----------

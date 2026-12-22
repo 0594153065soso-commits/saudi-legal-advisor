@@ -143,8 +143,8 @@ function pageLogin(isRegister) {
   const pw = h("input", { type: "password", id: "pw", autocomplete: isRegister ? "new-password" : "current-password", required: true });
   const name = h("input", { type: "text", id: "name", autocomplete: "name" });
   const terms = h("input", { type: "checkbox", id: "terms" });
-  const mfa = h("input", { type: "text", id: "mfa", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", pattern: "[0-9]{6}" });
-  const mfaWrap = h("div", { hidden: true }, h("label", { for: "mfa" }, "رمز التحقق", h("span", { class: "hint" }, "6 أرقام من تطبيق المصادقة")), mfa);
+  const mfa = h("input", { type: "text", id: "mfa", autocomplete: "one-time-code", maxlength: "11", dir: "ltr" });
+  const mfaWrap = h("div", { hidden: true }, h("label", { for: "mfa" }, "رمز التحقق", h("span", { class: "hint" }, "6 أرقام من تطبيق المصادقة، أو رمز استرداد بصيغة xxxxx-xxxxx")), mfa);
   const form = h("form", { class: "card", style: "max-width:460px", onsubmit: async (e) => {
     e.preventDefault(); err.replaceChildren();
     try {
@@ -575,7 +575,8 @@ async function pageSearch() {
       const r = await api("/library/search?" + qs);
       out.replaceChildren(r.results.length ? h("div", {}, r.results.map((x) => h("div", { class: "cite" },
         h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo)),
-        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text)))) : h("div", { class: "notice warn" }, r.message),
+        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text),
+        x.match_reasons && x.match_reasons.length ? h("p", { class: "small muted" }, "سبب الظهور: ", x.match_reasons.join(" · ")) : null))) : h("div", { class: "notice warn" }, r.message),
         state.me ? null : h("p", { class: "muted small" }, "الزوار يرون 5 نتائج. سجّل الدخول لنتائج أكثر."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -604,6 +605,7 @@ async function pageDoc(id, params) {
         h("dt", {}, "آخر مراجعة داخلية للنص"), h("dd", {}, fmtDate(d.last_internal_review_at)), h("dt", {}, "الاختصاص"), h("dd", {}, d.jurisdiction),
         h("dt", {}, "المصدر"), h("dd", {}, d.source_name || "—", " ", d.official_url ? h("a", { href: d.official_url, target: "_blank", rel: "noopener noreferrer" }, "الرابط الرسمي") : null),
         h("dt", {}, "المعرف"), h("dd", {}, d.uid), h("dt", {}, "حقوق الاستخدام"), h("dd", {}, d.usage_rights)),
+        d.chain && d.chain.length ? h("div", { class: "notice" }, h("strong", {}, "سلسلة التعديل والإلغاء: "), d.chain.map((c) => [c.relation_ar, " ", h("a", { href: `#/doc/${c.id}` }, c.title), ` (${c.legal_status_ar || c.legal_status}) · `])) : null,
         d.links.length ? h("p", { class: "small" }, "وثائق مرتبطة: ", d.links.map((l) => [h("a", { href: `#/doc/${l.id}` }, l.title), ` (${l.relation}) `])) : null,
         h("div", { class: "row", style: "margin-top:8px" }, vSel,
           prev.length ? h("button", { class: "btn ghost", onclick: async () => {
@@ -733,7 +735,7 @@ async function pageSettings() {
     h("div", { class: "card" }, h("dl", { class: "kv" }, h("dt", {}, "الاسم"), h("dd", {}, me.user.display_name), h("dt", {}, "البريد"), h("dd", {}, me.user.email), h("dt", {}, "الدور"), h("dd", {}, me.user.role_ar), h("dt", {}, "الباقة"), h("dd", {}, me.plan ? me.plan.name_ar : "—"))),
     h("div", { class: "card" }, h("h2", {}, "اهتماماتي (للتنبيهات)"), h("div", { class: "grid" }, boxes),
       h("button", { class: "btn", onclick: async () => { await api("/me/interests", { method: "PUT", body: { domains: boxes.map((b) => b.querySelector("input")).filter((i) => i.checked).map((i) => i.value) } }); toast("حُفظت الاهتمامات"); } }, "حفظ")),
-    mfaCard(me.user),
+    mfaCard(me.user, me.mfa_recovery_codes_left),
     h("div", { class: "card" }, h("h2", {}, "بياناتي"),
       h("div", { class: "row" },
         h("button", { class: "btn ghost", onclick: async () => {
@@ -747,13 +749,17 @@ async function pageSettings() {
     h("div", { class: "card" }, h("h2", {}, "حجم الخط"), h("div", { class: "row" }, [14, 16, 18, 20].map((s) => h("button", { class: "chip", onclick: () => { document.documentElement.style.setProperty("--fs", s + "px"); localStorage.setItem("sla_fs", s); } }, s === 16 ? "عادي" : s + "px")))));
 }
 
-function mfaCard(user) {
+function mfaCard(user, codesLeft) {
   const box = h("div");
   const setToken = (t) => { state.token = t; localStorage.setItem("sla_token", t); };
   const code = () => h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", placeholder: "123456" });
   if (user.mfa_enabled) {
     const pw = h("input", { type: "password", autocomplete: "current-password", placeholder: "كلمة المرور" }); const c = code();
-    box.append(h("p", {}, h("span", { class: "badge ok" }, "مفعّل"), " يُطلب رمز من تطبيق المصادقة عند كل تسجيل دخول."),
+    box.append(h("p", {}, h("span", { class: "badge ok" }, "مفعّل"), " يُطلب رمز من تطبيق المصادقة عند كل تسجيل دخول. رموز الاسترداد المتبقية: ", String(codesLeft ?? "—"), ". يمكن إدخال رمز استرداد مكان رمز التطبيق عند الدخول."),
+      h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: async () => {
+        try { const r = await api("/me/mfa/recovery-codes", { body: { password: pw.value, code: c.value.trim() } }); box.append(h("pre", { style: "direction:ltr;user-select:all" }, r.recovery_codes.join("\n")), h("p", { class: "small muted" }, "الرموز السابقة لم تعد صالحة.")); }
+        catch (ex) { box.append(errorBox(ex)); }
+      } }, "توليد رموز استرداد جديدة (أدخل كلمة المرور والرمز أدناه)")),
       h("div", { class: "row" }, pw, c, h("button", { class: "btn danger", onclick: async () => {
         try { const r = await api("/me/mfa/disable", { body: { password: pw.value, code: c.value.trim() } }); setToken(r.token); toast("عُطّل التحقق بخطوتين"); pageSettings(); }
         catch (ex) { box.append(errorBox(ex)); }
@@ -768,7 +774,12 @@ function mfaCard(user) {
             h("code", { style: "direction:ltr;display:block;padding:8px;user-select:all;word-break:break-all" }, r.secret),
             h("p", { class: "muted small" }, "لا تشارك هذا السر مع أحد. لن يُعرض مرة أخرى بعد التفعيل."),
             h("div", { class: "row" }, c, h("button", { class: "btn", onclick: async () => {
-              try { const x = await api("/me/mfa/enable", { body: { code: c.value.trim() } }); setToken(x.token); toast(x.message); pageSettings(); }
+              try {
+                const x = await api("/me/mfa/enable", { body: { code: c.value.trim() } }); setToken(x.token); toast(x.message);
+                box.replaceChildren(h("div", { class: "notice" }, h("strong", {}, "رموز الاسترداد (تُعرض مرة واحدة فقط): "), "احفظها في مكان آمن. كل رمز يُستخدم مرة واحدة لتسجيل الدخول إذا فقدت تطبيق المصادقة."),
+                  h("pre", { style: "direction:ltr;user-select:all", "aria-label": "رموز الاسترداد" }, x.recovery_codes.join("\n")),
+                  h("button", { class: "btn", onclick: () => pageSettings() }, "حفظتها، متابعة"));
+              }
               catch (ex) { box.append(errorBox(ex)); }
             } }, "تأكيد التفعيل")));
         } catch (ex) { box.append(errorBox(ex)); }

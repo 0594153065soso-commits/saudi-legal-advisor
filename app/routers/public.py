@@ -71,7 +71,8 @@ def search(q_: str = Query("", alias="q"), domain: str | None = None, doc_type: 
 def _slim(r: dict) -> dict:
     return {k: r[k] for k in ("id", "document_id", "version_id", "version_no", "article_no", "label", "text", "title", "issuer",
                               "doc_type", "legal_status", "official_url", "last_verified_at", "is_demo", "domain_code", "score")} | {
-        "legal_status_ar": library.LEGAL_STATUS.get(r["legal_status"]), "doc_type_ar": library.DOC_TYPES.get(r["doc_type"])}
+        "legal_status_ar": library.LEGAL_STATUS.get(r["legal_status"]), "doc_type_ar": library.DOC_TYPES.get(r["doc_type"]),
+        "match_reasons": r.get("match_reasons", [])}
 
 
 @router.get("/library/documents")

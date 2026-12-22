@@ -372,6 +372,7 @@ def run_analysis(case: dict, user: dict) -> dict:
 
     retrieved = library.search_articles(query_text, limit=8, org_id=user.get("org_id"), domains_boost=domains, domains_only=domains[:2] or None)
     retrieved = [r for r in retrieved if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة"]
+    retrieved = [r for r in retrieved if topically_relevant(query_text, r)]
     qtok = set(arabic.tokens(query_text, expand=True))
     provider = get_provider()
     consent_notice = None
@@ -627,3 +628,44 @@ def load_case_files(case_id: int, owner_id: int) -> list[dict]:
         t = decrypt(r["extracted_text_enc"]).decode() if r["extracted_text_enc"] else ""
         out.append({"id": r["id"], "filename": r["filename"], "text": t, "user_confirmed_text": r["user_confirmed_text"]})
     return out
+
+
+# كلمات عامة تتكرر في أي نص نظامي أو سؤال؛ تطابقها وحدها لا يجعل المادة ذات صلة بالمسألة
+GENERIC_TERMS = {"مده", "مدة", "يحق", "حق", "حقوق", "يستحق", "استحق", "جهه", "جهة", "نظام", "الي", "اجراء", "اجراءات",
+                 "سبب", "بدون", "يوم", "شهر", "سنه", "طرف", "اطراف", "حال", "حاله", "كم", "وهل", "ابغ", "اعرف", "شخص", "نص"}
+
+
+def substantive_overlap(query_text: str, article_text: str) -> list[str]:
+    """مفاهيم السؤال الجوهرية (بعد التوسيع بالمرادفات) التي تظهر في المادة. قائمة فارغة = لا صلة موضوعية
+    (مثلاً سؤال عن عمولة الوسيط لا تكفي فيه مادة إيجار لمجرد كلمة «يستحق»)."""
+    art = set(arabic.tokens(article_text)) | set(arabic.normalize(article_text).split())
+    out = []
+    for w in dict.fromkeys(arabic.normalize(query_text).split()):
+        stem = arabic.light_stem(w)
+        if w in arabic.STOPWORDS or stem in GENERIC_TERMS or w in GENERIC_TERMS or len(stem) < 3:
+            continue
+        if set(arabic.tokens(w, expand=True)) & art:
+            out.append(stem)
+    return out
+
+
+def _domain_keyword_stems() -> dict[str, set[str]]:
+    out = {}
+    for d in q("SELECT code, keywords FROM domains WHERE parent_id IS NULL"):
+        out[d["code"]] = {arabic.light_stem(arabic.normalize(k)) for k in (d["keywords"] or "").split(",") if k.strip() and " " not in k.strip()}
+    return out
+
+
+def topically_relevant(query_text: str, article: dict) -> bool:
+    """بوابة صلة موضوعية قبل استخدام أي مادة في الإجابة (القسم 4 من الرسالة الثانية: الامتناع عند غياب السند).
+    تُقبل المادة إذا شاركت السؤال في مفهومين جوهريين على الأقل، أو في مفهوم واحد هو كلمة مميِّزة لمجال المادة
+    وغير مشتركة بين مجالين (مثل «إخلاء» للعقار). كلمة عامة أو ملتبسة واحدة لا تكفي («شركة» قد تعني صاحب العمل أو الشركة التجارية)."""
+    concepts = substantive_overlap(query_text, article["text"])
+    if len(set(concepts)) >= 2:
+        return True
+    if len(set(concepts)) == 1:
+        kw = _domain_keyword_stems()
+        c = concepts[0]
+        owners = [code for code, ks in kw.items() if c in ks]
+        return owners == [article.get("domain_code")]
+    return False
