@@ -14,10 +14,13 @@ DELETED = "(ملغاة)"
 _VOID = {"br", "img", "input", "meta", "link", "hr", "source"}
 _HARAKAT = re.compile(r"[\u064b-\u0652\u0640]")
 _QUOTES = "\"“”«»"
+_OPEN, _CLOSE = "\"“”«»(", "\"“”«»)"
 # ما يدل على أن التعديل يمس جزءاً من المادة أو أكثر من مادة
-_PARTIAL = re.compile(r"الفقر|فقرة|البند|بند |عجز|صدر هذه|مطلع|إضافة|اضافة|كلمة|كلمتي|عبارة|عبارتي|المواد \(|المادتين|المواد:|جدول")
-_REPLACE = re.compile(r"(?:بالنص|النص) (?:الآتي|التالي)(?: محله)?\s*[:：]?\s*")
-_DELETE = re.compile(r"^[\s\-–•]*(?:ألغيت هذه المادة|تم إلغاء هذه المادة|حذفت هذه المادة)")
+_PARTIAL = re.compile(r"الفقر|فقرة|البند|بند |عجز|صدر المادة|صدر هذه|مطلع|إضافة|اضافة|أضيف|تضاف|يضاف|كلمة|كلمتي|عبارة|عبارتي|المواد|المادتين|جدول|تعريف|حذف|إلغاء عبارة")
+_REPLACE = re.compile(r"(?:بالنص|النص|على النحو|نصت على|نصها كما|كما|نصها ك) ?(?:الآتي|الاتي|الآتى|الاتى|التالي|التالى|يلي|يلى)(?: محله)?\s*[:：]\s*")
+_DELETE = re.compile(r"^[\s\-–•*]*(?:المادة [^:]{3,40} )?(?:ألغيت|أ?لغيت|تم إلغاء|حذفت) (?:هذه المادة|المادة \(\d+\)\.?$)")
+_PARAGRAPH = re.compile(r"(?:عدلت|تم تعديل|تعديل) الفقرة \(?([0-9٠-٩]{1,2}|[أ-ي]|هـ)\)? ?،?\s*(?:من (?:هذه )?المادة(?: \([^)]{1,40}\))?|وذلك|بموجب|لتكون|لتصبح)")
+_PHRASE = re.compile(rf"إحلال (?:عبارة|كلمة) [{_OPEN}]([^{_CLOSE}]+)[{_CLOSE}] محل (?:عبارة|كلمة) [{_OPEN}]([^{_CLOSE}]+)[{_CLOSE}]")
 
 
 class _Page(HTMLParser):
@@ -86,33 +89,99 @@ def _year(amendment: str) -> int:
     return max(years, default=0)
 
 
-def merge(body: str, amendments: list[str], changed: bool) -> tuple[str, str]:
-    """(نص المادة، نتيجته): original لم تعدل، merged دُمج آخر استبدال كامل، deleted ألغيت، unmerged تعذر الدمج."""
-    if not changed and not amendments:
-        return _clean(body), "original"
-    if not amendments:
-        return UNMERGED, "unmerged"
-    last = _clean(amendments[-1])
-    if _year(last) < max(_year(a) for a in amendments):
-        return UNMERGED, "unmerged"
-    plain = _HARAKAT.sub("", last)
+def _fold(text: str) -> tuple[str, list[int]]:
+    """النص بلا تشكيل، وموضع كل حرف فيه من الأصل، كي يُقتطع النص المستبدل بتشكيله كما هو."""
+    keep = [i for i, ch in enumerate(text) if not _HARAKAT.match(ch)]
+    return "".join(text[i] for i in keep), keep + [len(text)]
+
+
+def _quoted(note: str) -> tuple[str, str] | None:
+    """(ما قبل النص المستبدل، النص المستبدل) من تعديل فيه استبدال واحد، وإلا None."""
+    plain, pos = _fold(note)
     m = _REPLACE.search(plain)
     if not m:
-        if _DELETE.match(plain) and not _PARTIAL.search(plain) and not any(q in plain for q in _QUOTES):
-            return DELETED, "deleted"
-        return UNMERGED, "unmerged"
-    head = plain[: m.start()]
-    if "المادة" not in head or _PARTIAL.search(head):
-        return UNMERGED, "unmerged"
-    # النص المستبدل محصور بين علامتي تنصيص، ولا يتبعه كلام آخر
-    tail = re.search(r"(?:بالنص|النص)\s+\S+(?:\s+محله)?\s*[:：]?\s*", last[m.start() - 5 if m.start() > 5 else 0:])
-    rest = last[(m.start() - 5 if m.start() > 5 else 0) + tail.end():].strip() if tail else ""
-    q = re.fullmatch(rf"[{_QUOTES}]\s*(.+?)\s*[{_QUOTES}]\s*[.،]?", rest, re.S)
-    # علامتا تنصيص تحيطان بأكثر من تعديل («...» ثم «ب- تعديل الفقرة ...») ليست استبدالاً واحداً
-    if not q or re.search(r"تعديل|بالنص الآتي|بالنص التالي", _HARAKAT.sub("", q[1])):
-        return UNMERGED, "unmerged"
-    # بعض الاستبدالات تعيد عنوان المادة داخل النص: «المادة (الثالثة عشرة): …»
-    return re.sub(r"^المادة\s*\([^)]{1,40}\)\s*[:：]\s*", "", q[1]), "merged"
+        return None
+    head, rest = plain[: m.start()], note[pos[m.end()]:].strip()
+    if rest and rest[0] in _QUOTES:
+        q = re.fullmatch(rf"[{_QUOTES}]\s*(.+?)\s*[{_QUOTES}]\s*[.،]?", rest, re.S)
+        new = q[1] if q else None
+    else:
+        new = rest if rest and not any(ch in rest for ch in _QUOTES) else None
+    # تعديل آخر داخل النص المقتطع يعني أن التنصيص يحيط بأكثر من تعديل واحد
+    if not new or re.search(r"تعديل ال|عدلت|بالنص الآتي|بالنص التالي|بموجب المرسوم الملكي رقم", _HARAKAT.sub("", new)):
+        return None
+    return head, new
+
+
+def _replace_paragraph(text: str, label: str, new: str) -> str | None:
+    """يستبدل فقرة مرقمة إذا كان حداها واضحين: عنوانها يرد في أول سطر مرة واحدة، وتليها الفقرة التالية أو نهاية النص في سطرها."""
+    label = label.translate(arabic.ARABIC_DIGITS)
+    if label.isdigit():
+        following = str(int(label) + 1)
+    else:
+        order = ["أ", "ب", "ج", "د", "هـ", "و", "ز", "ح", "ط", "ي", "ك", "ل", "م", "ن"]
+        if label not in order[:-1]:
+            return None
+        following = order[order.index(label) + 1]
+
+    def starts(lab: str) -> list[int]:
+        return [m.start() for m in re.finditer(rf"^{lab}\s*[-–.]", text, re.M)]
+
+    here, after = starts(label), starts(following)
+    if len(here) != 1 or len(after) > 1 or (after and after[0] < here[0]):
+        return None
+    end = after[0] if after else len(text)
+    if not after and "\n" in text[here[0]:].strip():
+        return None
+    if re.match(r"(?:[0-9٠-٩]{1,2}|[أ-ي]|هـ)\s*[-–.]", new):
+        if not re.match(rf"{label}\s*[-–.]", new.translate(arabic.ARABIC_DIGITS)):
+            return None
+    else:
+        new = f"{label}- {new}"
+    return (text[: here[0]] + new + "\n" + text[end:]).strip()
+
+
+def _apply(text: str | None, note: str) -> tuple[str | None, str]:
+    """يطبق تعديلاً واحداً على نص معروف. None يعني أن النص بعد هذا التعديل غير معروف."""
+    plain = _HARAKAT.sub("", note)
+    # «حُذفت هذه المادة … الذي نص على حذف الفصل»: صريح في المادة كلها، ما لم يذكر التعليق نصاً أو إضافة بعده
+    if _DELETE.match(plain) and not re.search(r"أضيف|إضافة|إحلال|عدلت|بالنص|الفقرة", plain) and not any(q in plain for q in _QUOTES):
+        return DELETED, "deleted"
+    found = _quoted(note)
+    if found:
+        head, new = found
+        if "المادة" in head and not _PARTIAL.search(head):
+            # بعض الاستبدالات تعيد عنوان المادة داخل النص: «المادة (الثالثة عشرة): …»
+            return re.sub(r"^المادة\s*\([^)]{1,40}\)\s*[:：]\s*", "", new), "merged"
+        m = _PARAGRAPH.search(head)
+        if text and m and len(re.findall(r"الفقر|فقر", head)) == 1:
+            return _replace_paragraph(text, m[1], new), "merged"
+        return None, "unmerged"
+    m = _PHRASE.search(plain)
+    if text and m and len(re.findall("إحلال", plain)) == 1 and not re.search("إضافة|الفقرة|تعديل", plain):
+        new, old = m[1].strip(), m[2].strip()
+        folded, pos = _fold(text)
+        if folded.count(old) == 1:
+            i = folded.index(old)
+            return text[: pos[i]] + new + text[pos[i + len(old)]:], "merged"
+    return None, "unmerged"
+
+
+def merge(body: str, amendments: list[str], changed: bool) -> tuple[str, str]:
+    """(نص المادة، نتيجته): original لم تعدل، merged دُمجت كل تعديلاتها، deleted ألغيت، unmerged تعذر الدمج.
+
+    تُطبق التعديلات بترتيبها على النص الأصلي. تعديل لا يُفهم يجعل النص مجهولاً حتى يأتي بعده استبدال كامل للمادة."""
+    text = _clean(body)
+    if not changed and not amendments:
+        return text, "original"
+    how, last_year = "unmerged", 0
+    for note in map(_clean, amendments):
+        year = _year(note)
+        if year < last_year:  # الترتيب الزمني غير مؤكد
+            return UNMERGED, "unmerged"
+        last_year = year
+        text, how = _apply(text, note)
+    return (text, how) if text else (UNMERGED, "unmerged")
 
 
 def _heading(heads: list[str]) -> str | None:

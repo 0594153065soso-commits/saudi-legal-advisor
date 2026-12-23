@@ -63,3 +63,43 @@ def test_article_headings_written_in_other_forms():
 def test_heading_repeated_inside_replacement():
     text, _ = run(item("المادة الثالثة عشرة", "قديم.", 'عُدلت هذه المادة وتاريخ 1440/1/9هـ لتصبح بالنص الآتي: "المادة (الثالثة عشرة): نص جديد".'))
     assert text == "المادة الثالثة عشرة:\nنص جديد"
+
+
+LIST = "نص تمهيدي:<br>1- الأول.<br>2- الثاني.<br>3- الثالث."
+
+
+def test_paragraph_replacement_changes_only_that_paragraph():
+    text, stats = run(item("المادة الثانية", LIST, 'عُدلت الفقرة (2) من هذه المادة وذلك بموجب مرسوم وتاريخ 1444/1/1هـ، لتكون بالنص الآتي: "الثاني الجديد."'))
+    assert stats["merged"] == 1
+    assert "1- الأول.\n2- الثاني الجديد.\n3- الثالث." in text and "2- الثاني.\n" not in text
+
+
+def test_unclear_paragraph_replacement_stays_hidden():
+    amend = 'عُدلت الفقرة (%s) من هذه المادة وذلك بموجب مرسوم وتاريخ 1444/1/1هـ، لتكون بالنص الآتي: "%s"'
+    twice = "1- الأول:<br>أ- فرع.<br>ب- فرع.<br>2- الثاني:<br>أ- فرع.<br>ب- فرع."
+    tail = "1- الأول.<br>2- الثاني.<br>وحكم عام بعد القائمة."
+    for body, note in ((twice, amend % ("أ", "جديد")), (tail, amend % ("2", "جديد")), (LIST, amend % ("7", "جديد")),
+                       (LIST, amend % ("2", "3- رقم مختلف"))):
+        text, stats = run(item("المادة الثانية", body, note))
+        assert stats["unmerged"] == 1 and boe.UNMERGED in text, note
+
+
+def test_phrase_replacement_needs_exactly_one_occurrence():
+    note = 'إحلال عبارة "كل شخص" محل عبارة "كل موظف" ، وذلك بموجب المرسوم وتاريخ 1443/4/27هـ.'
+    text, _ = run(item("المادة الخامسة", "كلُّ موظف أخذ وعداً يعاقب.", note))
+    assert text.endswith("كل شخص أخذ وعداً يعاقب.")
+    for body in ("كل موظف وكل موظف.", "لا ذكر للعبارة."):
+        assert boe.UNMERGED in run(item("المادة الخامسة", body, note))[0]
+
+
+def test_amendments_apply_in_order_and_an_unknown_one_poisons_the_rest():
+    full = 'عدلت هذه المادة وتاريخ 1440/1/1هـ لتكون بالنص الآتي: "%s"'
+    part = 'عُدلت الفقرة (1) من هذه المادة وذلك بموجب مرسوم وتاريخ 1444/1/1هـ، لتكون بالنص الآتي: "أول أحدث."'
+    text, _ = run(item("المادة الأولى", "قديم.", full % "1- أول.<br>2- ثان.", part))
+    assert text.endswith("1- أول أحدث.\n2- ثان.")
+    assert boe.UNMERGED in run(item("المادة الأولى", LIST, "عُدلت هذه المادة وتاريخ 1440/1/1هـ.", part))[0]
+
+
+def test_article_deleted_with_its_chapter():
+    text, stats = run(item("المادة السادسة", "قديم.", "- حُذفت هذه المادة وذلك بموجب مرسوم وتاريخ 1442/11/14هـ، الذي نص على حذف (الفصل الثالث) من النظام."))
+    assert stats["deleted"] == 1 and text.endswith(boe.DELETED)
