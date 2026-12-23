@@ -64,8 +64,8 @@ def _safe_unzip(zpath: Path) -> Path:
     out = Path(tempfile.mkdtemp(prefix="bundle-"))
     with zipfile.ZipFile(zpath) as z:
         names = [n for n in z.namelist() if not n.endswith("/")]
-        # فهرسا عناوين هيئة الخبراء يرافقان الحزمة للاطلاع فقط ولا يُستخرجان
-        names = [n for n in names if n.rsplit("/", 1)[-1] not in ("boe-index.json", "boe-matches.json")]
+        # فهارس العناوين ترافق الحزمة للاطلاع فقط ولا تُستخرج
+        names = [n for n in names if n.rsplit("/", 1)[-1] not in ("boe-index.json", "boe-matches.json", "other-links.json")]
         bad = [n for n in names if not ok.match(n)]
         if bad:
             raise ValueError(f"ملفات غير متوقعة في الحزمة: {bad[:3]}")
@@ -108,3 +108,60 @@ class ReplayFetcher:
         if hashlib.sha256(data).hexdigest() != sha:
             raise FetchError("bundle_integrity", "بصمة الملف لا تطابق سجل الحزمة (تغير بعد التسجيل)")
         return Resp(int(e["status"]), data, e.get("content_type", ""), {"final_host": e.get("final_host", ""), "fetched_at": e.get("fetched_at", "")})
+
+
+def record_urls(urls: list[str], out_dir: str | Path, fetch=http_fetch, delay: float = 3.0, max_pdfs: int = 4) -> dict:
+    """يسجل قائمة روابط رسمية في حزمة دون إدخالها إلى المكتبة، وملفات PDF التي تشير إليها كل صفحة من الموقع نفسه.
+    القواعد نفسها: النطاق في سجل المصادر، وrobots.txt ومهلته، ولا يُعاد طلب ما سُجل سابقاً (فيمكن استئناف جولة انقطعت)."""
+    import re
+    import time
+    from html import unescape
+    from urllib.parse import quote, urljoin, urlparse
+
+    from . import collector
+
+    rec = RecordingFetcher(out_dir, fetch)
+    polite = collector._cache_robots(rec, polite=True)
+    run_id, stats = collector.new_run_id(), {"recorded": 0, "already": 0, "pdfs": 0, "failed": []}
+
+    def one(url: str) -> bytes | None:
+        """محتوى الرابط إن سُجل بنجاح في هذه الجولة أو قبلها، وإلا None مع تسجيل السبب."""
+        old = rec.manifest["entries"].get(url, {})
+        if old.get("status", 999) < 400:
+            stats["already"] += 1
+            return (rec.dir / "files" / old["sha256"]).read_bytes()
+        src = collector.source_for_url(url)
+        if not src or urlparse(url).scheme != "https":
+            stats["failed"].append([url, "not_allowed_domain"])
+            return None
+        if not collector.robots_allows(url, polite, run_id, src["id"], None):
+            stats["failed"].append([url, "robots"])
+            return None
+        time.sleep(delay)
+        try:
+            r = polite(url)
+        except FetchError as e:
+            stats["failed"].append([url, f"{e.outcome}: {e.detail}"[:200]])
+            return None
+        if r.status >= 400:
+            stats["failed"].append([url, f"HTTP {r.status}"])
+            return None
+        stats["recorded"] += 1
+        return r.content
+
+    for url in urls:
+        body = one(url)
+        if body is None or body.startswith(b"%PDF-"):
+            continue
+        host = collector.source_for_url(url)["allowed_domain"]
+        links = []
+        for href in re.findall(r"""href\s*=\s*["']([^"']+?\.pdf(?:\?[^"']*)?)["']""", body.decode("utf-8", "replace"), re.I):
+            full = quote(urljoin(url, unescape(href).strip()), safe=":/?&=%#+,;@()'!*~$")
+            if collector._host_in(urlparse(full).hostname or "", host) and full not in links:
+                links.append(full)
+        # صفحة تشير إلى ملفات كثيرة فهرس عام لا صفحة وثيقة؛ يُكتفى بأولها ويُذكر العدد
+        for full in links[:max_pdfs]:
+            stats["pdfs"] += one(full) is not None
+        if len(links) > max_pdfs:
+            stats["failed"].append([url, f"{len(links)} PDF links, first {max_pdfs} only"])
+    return stats

@@ -179,3 +179,27 @@ def test_bundle_zip_rejects_unexpected_paths(tmp_path):
         z.writestr("../../etc/x", "x")
     with pytest.raises(ValueError):
         bundle.ReplayFetcher(zp)
+
+
+def test_record_urls_follows_own_pdfs_only_and_resumes(client, tmp_path):
+    base = "https://mc.gov.sa/ar/"
+    body = ('<html><body><a href="/files/a b.pdf">1</a><a href="https://mc.gov.sa/files/c.pdf?v=1">2</a>'
+            '<a href="https://example.com/x.pdf">3</a></body></html>').encode()
+    calls = []
+
+    def inner(url):
+        calls.append(url)
+        if url.endswith("/robots.txt"):
+            return collector.Resp(200, b"User-agent: *\nDisallow: /private/", "text/plain", {})
+        if url.endswith("/missing"):
+            return collector.Resp(404, b"no", "text/html", {})
+        return collector.Resp(200, b"%PDF-1.7" if ".pdf" in url else body, "text/html", {"final_host": "mc.gov.sa"})
+
+    urls = [base + "page", base + "missing", "https://mc.gov.sa/private/x", "https://example.com/y"]
+    st = bundle.record_urls(urls, tmp_path / "r", inner, delay=0)
+    assert st["recorded"] == 3 and st["pdfs"] == 2 and "https://mc.gov.sa/files/a%20b.pdf" in calls
+    assert {f[1] for f in st["failed"]} == {"HTTP 404", "robots", "not_allowed_domain"}
+    assert not any("example.com" in c or "private/x" in c for c in calls)
+    before = len(calls)
+    again = bundle.record_urls(urls[:1], tmp_path / "r", inner, delay=0)  # استئناف: لا يُعاد طلب المسجل
+    assert again["recorded"] == 0 and again["already"] == 3 and len(calls) == before
