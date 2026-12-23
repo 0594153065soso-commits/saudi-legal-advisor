@@ -4,7 +4,7 @@ import json
 import re
 
 from . import arabic, library
-from .auto_approval import AUTO_LABEL
+from .auto_approval import AUTO_LABEL, GAZETTE_LABEL, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
 from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
@@ -189,7 +189,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         "legal_status_ar": library.LEGAL_STATUS[row["legal_status"]], "last_verified_at": row["last_verified_at"],
         "last_internal_review_at": row["last_internal_review_at"], "source_name": row["source_name"],
         "is_demo": bool(row["is_demo"]), "approval_mode": row["approval_mode"],
-        "approval_label": AUTO_LABEL if row["approval_mode"] == "auto_official" else "اعتمده مراجع بشري",
+        "approval_label": approval_label(row["approval_mode"]),
     }, None
 
 
@@ -503,6 +503,9 @@ def run_analysis(case: dict, user: dict) -> dict:
     if any(lt.get("approval_mode") == "auto_official" for lt in legal_texts):
         result["auto_approval_notice"] = (AUTO_LABEL + ". النصوص المستشهد بها أُخذت كما نشرتها الجهة الرسمية وتُعرض مع رابطها؛ "
                                           "راجع الرابط الرسمي قبل الاعتماد عليها في إجراء مهم.")
+    if any(lt.get("approval_mode") == "auto_gazette" for lt in legal_texts):
+        result["gazette_notice"] = (GAZETTE_LABEL + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
+                                    "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
     if prediction:
         result["prediction_notice"] = "لا نتنبأ بحكم المحكمة ولا نعطي نسب فوز؛ نعرض النصوص والعوامل التي قد تؤثر في الموقف فقط."
     if injection:

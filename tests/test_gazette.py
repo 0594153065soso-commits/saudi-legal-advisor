@@ -3,7 +3,7 @@ import datetime as dt
 
 import pytest
 
-from app import auto_approval, collector, legal_registry as reg
+from app import analysis, auto_approval, collector, legal_registry as reg, library
 from app.db import q1, tx
 from tests.test_collection import fake
 
@@ -99,3 +99,29 @@ def test_robots_read_once_per_site():
         with pytest.raises(collector.FetchError):
             c("https://laws.boe.gov.sa/robots.txt")
     assert len(f.calls) == 1
+
+
+def test_owner_approved_gazette_text_is_used_with_warning(client, monkeypatch):
+    """قرار المالك D14: النص المذكور في القائمة المغلقة يُستخدم، بحالة غير متحقق منها وتنبيه ظاهر."""
+    monkeypatch.setattr(collector.reg, "GAZETTE_WITH_WARNING", {f"https://www.uqn.gov.sa/details?p={n}" for n in (990010, 990012, 990013)})
+    past, last = dt.date(2024, 1, 1), "يعمل بهذا النظام بعد (تسعين) يوماً من تاريخ نشره."
+    res, d = run("نظام اصطناعي للجريدة 10", 990010, last, past)
+    try:
+        assert res["auto_approved"] and d["approval_mode"] == "auto_gazette"
+        assert d["legal_status"] == "unverified" and d["status_verified_at"] is None, "لا يُدّعى أنه نافذ"
+        ok = lambda: q1(f"SELECT 1 x FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.id=? AND {library.eligibility_clause(strict=True)}", (d["id"],))
+        assert ok()
+        a = q1("SELECT id, text FROM articles WHERE version_id=? AND article_no=2", (res["version_id"],))
+        cit, err = analysis.verify_citation({"article_id": a["id"], "quote": a["text"][-40:]}, {a["id"]: {}})
+        assert err is None and cit["approval_label"] == auto_approval.GAZETTE_LABEL
+        # نص خارج القائمة، ونص لم يبدأ العمل به: يبقيان قيد المراجعة
+        assert not run("نظام اصطناعي للجريدة 11", 990011, last, past)[0]["auto_approved"]
+        assert not run("نظام اصطناعي للجريدة 12", 990012, last, dt.date.today())[0]["auto_approved"]
+        assert not run("نظام اصطناعي للجريدة 13", 990013, "يُنشر هذا النص في الجريدة.", past)[0]["auto_approved"]
+        with tx() as c:
+            c.execute("UPDATE documents SET legal_status='repealed' WHERE id=?", (d["id"],))
+        assert not ok(), "الإلغاء يوقف الاستخدام فوراً"
+    finally:
+        with tx() as c:
+            c.execute("UPDATE documents SET is_enabled=0 WHERE id=?", (d["id"],))
+        library._INDEX.invalidate()

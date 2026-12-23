@@ -12,6 +12,9 @@
   6. مواد النظام أو اللائحة متسلسلة بلا رقم ناقص، وبدأ العمل بالنص، ولا يُعرف له تعديل لاحق غير مدمج.
   7. حالة النفاذ مقروءة من الصفحة الرسمية نفسها («ساري» أو «معدل»). إن لم تُقرأ أو كانت «ملغى» لا يُعتمد.
 
+استثناء واحد من الشرط 7 (قرار المالك D14، 2026-12-23): نصوص أم القرى المذكورة في GAZETTE_WITH_WARNING. الجريدة لا تذكر
+الحالة الحالية، فتُعتمد بطريقة auto_gazette وتبقى حالتها «غير متحقق منها»، ويظهر مع كل استخدام لها GAZETTE_LABEL.
+
 ما لا يجتاز يبقى «قيد المراجعة» مع سبب مكتوب. المعتمِد يُسجَّل حساب نظام غير قابل للدخول اسمه
 «الاعتماد الآلي (دون مراجعة بشرية)»، ولا يُسجَّل أبداً اعتماد آلي على أنه مراجعة بشرية. وكل استشهاد من وثيقة
 معتمدة آلياً يُعرض معه رابط المصدر وعبارة «اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ».
@@ -27,6 +30,7 @@ from .db import q1, tx
 from .security import audit
 
 AUTO_LABEL = "اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ"
+GAZETTE_LABEL = "النص كما نُشر في أم القرى — لم نتحقق من تعديلاته اللاحقة ولا من حالته الحالية، ولم يراجعه محامٍ"
 SYSTEM_EMAIL = "auto-approval@system.invalid"
 SYSTEM_NAME = "الاعتماد الآلي (دون مراجعة بشرية)"
 # أنواع الجهات الحكومية التي ينشر موقعها النص أو الإجراء الرسمي
@@ -38,12 +42,17 @@ MIN_ARTICLES = 3
 MIN_ARABIC_RATIO = 0.6
 MAX_BAD_CHAR_RATIO = 0.002
 
+STATUS_ABSENT = "لم تُذكر الحالة في الصفحة"
 _STATUS_WORDS = {
     "ساري": "in_force", "سارية": "in_force", "سارى": "in_force", "نافذ": "in_force", "نافذة": "in_force",
     "معدل": "amended", "معدّل": "amended", "معدلة": "amended",
     "ملغى": "repealed", "ملغي": "repealed", "ملغاة": "repealed", "ملغية": "repealed",
 }
 _STATUS_RE = re.compile(r"(?:الحالة|حالة\s+النظام|حالة\s+النفاذ)\s*[:：\-]?\s*(" + "|".join(sorted(_STATUS_WORDS, key=len, reverse=True)) + r")(?![\u0600-\u06FF])")
+
+
+def label(mode: str) -> str:
+    return {"auto_official": AUTO_LABEL, "auto_gazette": GAZETTE_LABEL}.get(mode, "اعتمده مراجع بشري")
 
 
 def enabled() -> bool:
@@ -66,7 +75,7 @@ def parse_official_status(page_text: str) -> tuple[str | None, str]:
     found = {(_STATUS_WORDS[m.group(1)], m.group(0).strip()) for m in _STATUS_RE.finditer(page_text or "")}
     states = {s for s, _ in found}
     if len(states) != 1:
-        return None, ("قيم متعارضة: " + " / ".join(sorted(e for _, e in found))) if found else "لم تُذكر الحالة في الصفحة"
+        return None, ("قيم متعارضة: " + " / ".join(sorted(e for _, e in found))) if found else STATUS_ABSENT
     state = states.pop()
     return state, next(e for s, e in found if s == state)
 
@@ -98,11 +107,13 @@ def quality_checks(text: str, doc_class: str, method: str, extract_error: str | 
 
 
 def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, method: str,
-             extract_error: str | None, fetched_sha256: str, blockers: list[str] | None = None) -> dict:
+             extract_error: str | None, fetched_sha256: str, blockers: list[str] | None = None,
+             gazette_warning: bool = False) -> dict:
     """يقرر الاعتماد الآلي لإصدار جُمع للتو، وينفذه إن اجتاز كل الشروط. يعيد {approved, reasons, checks, status}."""
     d = q1("SELECT id, is_demo, doc_class, official_url, legal_status, effective_at FROM documents WHERE id=?", (doc_id,))
     v = q1("SELECT id, review_status, original_sha256, full_text FROM document_versions WHERE id=?", (version_id,))
     reasons: list[str] = list(blockers or [])
+    mode = "auto_official"
     if not enabled():
         reasons.append("سياسة الاعتماد الآلي غير مفعلة (AUTO_APPROVAL_POLICY)")
     if not d or not v or v["review_status"] != "pending":
@@ -125,6 +136,8 @@ def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, meth
         reasons.append(f"لم يبدأ العمل به بعد: يبدأ في {d['effective_at']} بحسب نصه وتاريخ نشره")
     if status == "repealed":
         reasons.append("الصفحة الرسمية تذكر أن الوثيقة ملغاة")
+    elif status is None and evidence == STATUS_ABSENT and gazette_warning and source.get("source_kind") == "gazette":
+        mode = "auto_gazette"
     elif status not in ("in_force", "amended"):
         reasons.append(f"لم تُقرأ حالة النفاذ من الصفحة الرسمية ({evidence})")
 
@@ -139,7 +152,7 @@ def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, meth
     if reasons:
         return {"approved": False, "reasons": reasons, "checks": checks, "status": status}
 
-    note = f"{AUTO_LABEL}. فحوص آلية ناجحة: {', '.join(checks)}. البصمة {fetched_sha256[:16]}…"
+    note = f"{label(mode)}. فحوص آلية ناجحة: {', '.join(checks)}. البصمة {fetched_sha256[:16]}…"
     with tx() as c:
         c.execute("UPDATE document_versions SET extraction_quality='good', extraction_notes=? WHERE id=?",
                   ("تقييم آلي (لم يطابقه إنسان بالأصل): " + "؛ ".join(f"{k}: {x['detail']}" for k, x in checks.items()), version_id))
@@ -147,13 +160,15 @@ def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, meth
         c.execute("UPDATE document_versions SET review_status='approved', reviewed_by=?, reviewed_at=?, review_notes=? WHERE id=?",
                   (sys_id, ts, note, version_id))
         # last_internal_review_at يبقى فارغاً: لم تحدث مراجعة داخلية بشرية
-        c.execute("""UPDATE documents SET current_version_id=?, approval_mode='auto_official', legal_status=?, status_evidence=?,
-                     status_verified_by=?, status_verified_at=?, last_verified_at=? WHERE id=?""",
-                  (version_id, status, f"{d['official_url']} — {evidence} — {ts}", sys_id, ts, ts, doc_id))
+        c.execute("""UPDATE documents SET current_version_id=?, approval_mode=?, last_verified_at=? WHERE id=?""", (version_id, mode, ts, doc_id))
+        if mode == "auto_official":
+            c.execute("UPDATE documents SET legal_status=?, status_evidence=?, status_verified_by=?, status_verified_at=? WHERE id=?",
+                      (status, f"{d['official_url']} — {evidence} — {ts}", sys_id, ts, doc_id))
         c.execute("""INSERT INTO source_verifications(document_id, version_id, checked_by, checked_at, official_url, matches, status_confirmed, notes)
                      VALUES (?,?,?,?,?,1,?,?)""",
                   (doc_id, version_id, sys_id, ts, d["official_url"], status,
-                   "تحقق آلي: النص والحالة مأخوذان من الصفحة الرسمية نفسها لحظة التنزيل. لم يراجعه إنسان."))
-    audit(None, "library.auto_approve", f"document:{doc_id}", f"version={version_id} status={status} sha={fetched_sha256[:16]}")
+                   "تحقق آلي: النص والحالة مأخوذان من الصفحة الرسمية نفسها لحظة التنزيل. لم يراجعه إنسان." if status else
+                   "تحقق آلي: النص مأخوذ من صفحة أم القرى لحظة التنزيل. لم يُتحقق من حالته الحالية ولا من تعديلاته، ولم يراجعه إنسان."))
+    audit(None, "library.auto_approve", f"document:{doc_id}", f"version={version_id} mode={mode} status={status} sha={fetched_sha256[:16]}")
     library._INDEX.invalidate()
     return {"approved": True, "reasons": [], "checks": checks, "status": status}

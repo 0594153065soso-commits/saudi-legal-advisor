@@ -137,7 +137,7 @@ def flag_clauses(text: str, org_id: int | None = None) -> list[dict]:
                 flags.append({
                     "clause": para.strip()[:400], "title": title, "reason": reason,
                     "related": [{"article_id": r["id"], "document_id": r["document_id"], "title": r["title"], "label": r["label"],
-                                 "is_demo": bool(r["is_demo"])} for r in rel if r["score"] >= settings.min_retrieval_score],
+                                 "is_demo": bool(r["is_demo"]), "approval_mode": r["approval_mode"]} for r in rel if r["score"] >= settings.min_retrieval_score],
                     "note": "تنبيه آلي للمراجعة وليس حكماً على صحة البند.",
                 })
                 break

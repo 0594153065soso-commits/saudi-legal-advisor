@@ -391,9 +391,10 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     # قرار المالك D1: اعتماد آلي من المصدر الرسمي بشروط صارمة، وإلا يبقى قيد المراجعة مع السبب
     amendment = reg.KNOWN_LATER_AMENDMENTS.get(url)
     auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest,
-                                  blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette))
+                                  blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette),
+                                  gazette_warning=bool(gazette and gazette["starts_about"]) and url in reg.GAZETTE_WITH_WARNING)
     with tx() as c:
-        res = f"معتمدة آلياً ({auto['status']})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
+        res = f"معتمدة آلياً ({auto['status'] or auto_approval.GAZETTE_LABEL})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
         c.execute("UPDATE collection_targets SET auto_result=? WHERE id=?", (res[:1000], target_id))
     _log(run_id, "auto_approval", url, "approved" if auto["approved"] else "pending", source_id=src["id"], target_id=target_id,
          detail="؛ ".join(auto["reasons"]) or auto_approval.AUTO_LABEL)
@@ -473,7 +474,8 @@ def status_report() -> dict:
         "official_with_original": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id
                                         WHERE {official} AND v.original_sha256 IS NOT NULL"""),
         "official_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved}"),
-        "official_auto_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode='auto_official'"),
+        "official_auto_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_official','auto_gazette')"),
+        "official_auto_gazette_warned": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode='auto_gazette'"),
         "official_pending_auto_rejected": n("SELECT COUNT(*) n FROM collection_targets WHERE auto_result LIKE 'قيد المراجعة%'"),
         "acquired_via_bundle": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND d.acquired_via='bundle'"),
         "official_pending_review": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id
