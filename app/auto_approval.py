@@ -9,7 +9,8 @@
   3. الجهة من الأنواع الحكومية الرسمية ونطاقها مسجل، والجهة غير موقوفة.
   4. الملف الأصلي محفوظ وبصمته SHA-256 تطابق ما نُزّل.
   5. الاستخراج نصي مباشر (ليس OCR) ولم يفشل، ويجتاز فحوص الجودة الآلية (طول، عربية، مواد مرقمة، لا تلف).
-  6. حالة النفاذ مقروءة من الصفحة الرسمية نفسها («ساري» أو «معدل»). إن لم تُقرأ أو كانت «ملغى» لا يُعتمد.
+  6. مواد النظام أو اللائحة متسلسلة بلا رقم ناقص، وبدأ العمل بالنص، ولا يُعرف له تعديل لاحق غير مدمج.
+  7. حالة النفاذ مقروءة من الصفحة الرسمية نفسها («ساري» أو «معدل»). إن لم تُقرأ أو كانت «ملغى» لا يُعتمد.
 
 ما لا يجتاز يبقى «قيد المراجعة» مع سبب مكتوب. المعتمِد يُسجَّل حساب نظام غير قابل للدخول اسمه
 «الاعتماد الآلي (دون مراجعة بشرية)»، ولا يُسجَّل أبداً اعتماد آلي على أنه مراجعة بشرية. وكل استشهاد من وثيقة
@@ -88,17 +89,20 @@ def quality_checks(text: str, doc_class: str, method: str, extract_error: str | 
     }
     if doc_class in ARTICLE_CLASSES:
         ordered = nums == sorted(nums) and len(set(nums)) == len(nums)
-        checks["articles"] = (len(arts) >= MIN_ARTICLES and nums[:1] == [1] and ordered,
-                              f"{len(arts)} مادة مرقمة، تبدأ بـ{nums[0] if nums else '—'}، {'مرتبة' if ordered else 'غير مرتبة أو مكررة'}")
+        # رقم ناقص يعني عنواناً لم يُقرأ، أي نص مادتين تحت رقم واحد
+        missing = sorted(set(range(1, max(nums, default=0) + 1)) - set(nums))
+        checks["articles"] = (len(arts) >= MIN_ARTICLES and nums[:1] == [1] and ordered and not missing,
+                              f"{len(arts)} مادة مرقمة، تبدأ بـ{nums[0] if nums else '—'}، {'مرتبة' if ordered else 'غير مرتبة أو مكررة'}"
+                              + (f"، ينقصها: {'، '.join(map(str, missing[:10]))}" if missing else ""))
     return {k: {"ok": bool(ok), "detail": d} for k, (ok, d) in checks.items()}
 
 
 def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, method: str,
-             extract_error: str | None, fetched_sha256: str) -> dict:
+             extract_error: str | None, fetched_sha256: str, blockers: list[str] | None = None) -> dict:
     """يقرر الاعتماد الآلي لإصدار جُمع للتو، وينفذه إن اجتاز كل الشروط. يعيد {approved, reasons, checks, status}."""
-    d = q1("SELECT id, is_demo, doc_class, official_url, legal_status FROM documents WHERE id=?", (doc_id,))
+    d = q1("SELECT id, is_demo, doc_class, official_url, legal_status, effective_at FROM documents WHERE id=?", (doc_id,))
     v = q1("SELECT id, review_status, original_sha256, full_text FROM document_versions WHERE id=?", (version_id,))
-    reasons: list[str] = []
+    reasons: list[str] = list(blockers or [])
     if not enabled():
         reasons.append("سياسة الاعتماد الآلي غير مفعلة (AUTO_APPROVAL_POLICY)")
     if not d or not v or v["review_status"] != "pending":
@@ -117,6 +121,8 @@ def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, meth
     reasons += [f"فحص {k} لم يجتز: {c['detail']}" for k, c in checks.items() if not c["ok"]]
     status, evidence = parse_official_status(page_text)
     checks["official_status"] = {"ok": status in ("in_force", "amended"), "detail": f"{status or 'غير مقروءة'} — {evidence}"}
+    if d["effective_at"] and d["effective_at"] > library.now_iso()[:10]:
+        reasons.append(f"لم يبدأ العمل به بعد: يبدأ في {d['effective_at']} بحسب نصه وتاريخ نشره")
     if status == "repealed":
         reasons.append("الصفحة الرسمية تذكر أن الوثيقة ملغاة")
     elif status not in ("in_force", "amended"):

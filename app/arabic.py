@@ -38,13 +38,6 @@ SYNONYMS: dict[str, list[str]] = {
     "مورد": ["توريد"], "بضاعه": ["توريد", "بضاعه"], "عقد": ["عقد"], "فسخ": ["فسخ"], "تعويض": ["تعويض"],
 }
 
-ORDINALS = {
-    "الاولي": 1, "الثانيه": 2, "الثالثه": 3, "الرابعه": 4, "الخامسه": 5, "السادسه": 6, "السابعه": 7,
-    "الثامنه": 8, "التاسعه": 9, "العاشره": 10, "الحاديه عشره": 11, "الثانيه عشره": 12, "الثالثه عشره": 13,
-    "الرابعه عشره": 14, "الخامسه عشره": 15, "السادسه عشره": 16, "السابعه عشره": 17, "الثامنه عشره": 18,
-    "التاسعه عشره": 19, "العشرون": 20,
-}
-
 
 def normalize(text: str) -> str:
     t = (text or "").translate(ARABIC_DIGITS)
@@ -88,18 +81,67 @@ def tokens(text: str, expand: bool = False) -> list[str]:
     return [t for t in out if t and t not in STOPWORDS]
 
 
+# الأعداد الترتيبية المركبة كما ترد في عناوين المواد: «الحادية والعشرون بعد المائتين» = 221.
+# قراءة الكلمة الأولى وحدها كانت تعطي رقماً خاطئاً لكل مادة بعد العشرين.
+_UNITS = {"الاولي": 1, "الحاديه": 1, "الواحده": 1, "الثانيه": 2, "الثالثه": 3, "الرابعه": 4, "الخامسه": 5, "السادسه": 6,
+          "السابعه": 7, "الثامنه": 8, "التاسعه": 9, "العاشره": 10}
+_TENS = {"العشر": 20, "الثلاث": 30, "الاربع": 40, "الخمس": 50, "الست": 60, "السبع": 70, "الثمان": 80, "التسع": 90}
+_HUNDREDS = {"المائه": 100, "المئه": 100, "المائتين": 200, "المائتان": 200, "المئتين": 200, "المئتان": 200,
+             "مائه": 100, "مئه": 100,
+             "المالتين": 200}  # خطأ طباعي في عنوان المادة 218 من نظام الشركات كما نشرته الجريدة الرسمية
+for _i, _stem in enumerate(("الثلاث", "الاربع", "الخمس", "الست", "السبع", "الثمان", "التسع"), start=3):
+    for _suffix in ("مائه", "مئه"):
+        _HUNDREDS[_stem + _suffix] = _HUNDREDS[_stem + "ي" + _suffix] = _i * 100
+_TENS = {stem + end: v for stem, v in _TENS.items() for end in ("ون", "ين")}
+
+
+def _fold(word: str) -> str:
+    w = re.sub(r"[\u064B-\u0652\u0640]", "", word)
+    return re.sub("[إأآ]", "ا", w).replace("ة", "ه").replace("ى", "ي")
+
+
+def _letters(folded: str) -> str:
+    """نمط يطابق الكلمة بصيغ كتابتها (همزات، تاء مربوطة، ألف مقصورة، تشكيل، تطويل)."""
+    alt = {"ا": "[اإأآ]", "ه": "[هة]", "ي": "[يى]"}
+    return "".join(alt.get(ch, ch) + r"[\u064B-\u0652\u0640]*" for ch in folded)
+
+
+def _any_of(words) -> str:
+    return "(?:" + "|".join(_letters(w) for w in sorted(words, key=len, reverse=True)) + ")"
+
+
+_U, _T, _H = _any_of(_UNITS), _any_of(_TENS), _any_of(_HUNDREDS)
+_ORDINAL = (rf"(?:(?:{_U}(?:\s+{_letters('عشره')}|\s+و\s*{_T})?|{_T})(?:\s+(?:بعد\s+)?{_H})?|{_H})(?![\u0621-\u0652])")
+
 _ARTICLE_RE = re.compile(
-    r"^\s*(?:ال)?مادة\s*(?:\(\s*([0-9٠-٩]+)\s*\)|([0-9٠-٩]+)|(ال[\u0600-\u06FF]+(?:\s+عشرة)?|العشرون))\s*[:：\-–]?\s*",
+    # عنوان في أول السطر (النقطتان اختياريتان)، ولا يُعد «المادة الخامسة من النظام …» عنواناً
+    rf"^\s*(?:ال)?ماد[ةه]\s*(?:\(\s*([0-9٠-٩]+)\s*\)|([0-9٠-٩]+)|\(?\s*({_ORDINAL})\s*\)?)(?!\s*من\s)\s*[:：\-–]?\s*"
+    # أو ملتصق بما قبله كما تنشره بعض صفحات الجريدة: «… التنفيذية.المادة الثانية:» أو «الفصل الثاني التراخيصالمادة
+    # السادسة:». النقطتان هنا شرط، والالتصاق بحرفين على الأقل يستبعد «والمادة» و«بالمادة».
+    rf"|(?:(?<=[.:؛،)»\"])[ \t]*|(?<=[\u0621-\u0652]{{2}}))الماد[ةه]\s+({_ORDINAL})\s*[:：]\s*",
     re.MULTILINE,
 )
 
 
-def _ordinal_to_int(word: str) -> int | None:
-    return ORDINALS.get(normalize(word))
+def _ordinal_to_int(phrase: str) -> int | None:
+    """يحول العبارة الترتيبية كاملة إلى رقم، أو None إن بقي فيها ما لم يُفهم (لا تخمين)."""
+    words = [_fold(w) for w in phrase.split()]
+    total = 0
+    for w in words:
+        if w == "بعد":
+            continue
+        if w == "عشره" and 1 <= total <= 9:
+            total += 10
+            continue
+        v = next((d[x] for x in (w, w[1:] if w.startswith("و") else w) for d in (_UNITS, _TENS, _HUNDREDS) if x in d), None)
+        if v is None:
+            return None
+        total += v
+    return total or None
 
 
 _REF_RE = re.compile(
-    r"(?:ال)?ماد[ةه]\s*(?:رقم\s*)?(?:\(\s*([0-9٠-٩]+)\s*\)|([0-9٠-٩]+)|(ال[\u0600-\u06FF]+(?:\s+عشر[ةه])?|العشرون))"
+    r"(?:ال)?ماد[ةه]\s*(?:رقم\s*)?(?:\(\s*([0-9٠-٩]+)\s*\)|([0-9٠-٩]+)|(" + _ORDINAL + r"))"
     r"(?:\s+من\s+(.+))?")
 
 
@@ -131,7 +173,7 @@ def split_articles(full_text: str) -> list[dict]:
         if num_s:
             n = int(num_s.translate(ARABIC_DIGITS))
         else:
-            n = _ordinal_to_int(m.group(3) or "")
+            n = _ordinal_to_int(m.group(3) or m.group(4) or "")
             if n is None:
                 continue
         end = matches[i + 1].start() if i + 1 < len(matches) else len(full_text)

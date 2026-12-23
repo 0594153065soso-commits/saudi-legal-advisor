@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import html as htmllib
 import re
@@ -188,6 +189,54 @@ def html_to_text(data: bytes) -> str:
     return re.sub(r"\n\s*\n+", "\n\n", text).strip()
 
 
+GAZETTE_DOMAIN = "uqn.gov.sa"
+_GAZETTE_HEAD = re.compile(r"\n\s*(1[34]\d\d-\d{1,2}-\d{1,2})\s+الموافق\s+(\d{2})-(\d{2})-(\d{4})\s*\n")
+_DAYS = {"ثلاثين": 30, "ستين": 60, "تسعين": 90, "مائه وعشرين": 120, "مائه وثمانين": 180}
+
+
+def parse_gazette(page_text: str) -> dict | None:
+    """صفحة جريدة أم القرى: العنوان الرسمي وتاريخ النشر ومتن النص وحده دون أزرار الموقع وقائمة «اقرأ أيضاً»."""
+    head = _GAZETTE_HEAD.search(page_text)
+    title = re.sub(r"^\d+\s*-\s*", "", page_text.split("\n", 1)[0].split("|")[0]).strip()
+    if not head or not title:
+        return None
+    body = page_text[head.end():]
+    end = min((i for i in (body.find("{{ art."), body.find("جميع الحقوق محفوظة لجريدة أم القرى")) if i >= 0), default=len(body))
+    published = dt.date(int(head[4]), int(head[3]), int(head[2]))
+    return {"title": title, "text": body[:end].strip(), "site_date": published.isoformat(),
+            "starts_about": effective_date(body[:end], published)}
+
+
+# تاريخ الصفحة هو تاريخ إضافتها إلى الموقع، وقد يسبق العدد المطبوع الذي تُحسب منه مدة النفاذ:
+# نظام الشركات أُضيف في 2022-07-04 ونُشر في 2022-07-22. لذلك لا يُحفظ تاريخ نشر ولا نفاذ مؤكد، ويُضاف هامش قبل اعتبار المدة قد مضت.
+PRINT_LAG = dt.timedelta(days=45)
+
+
+def gazette_evidence(g: dict) -> str:
+    note = f"أُضيف النص إلى موقع أم القرى في {g['site_date']}، وهو ليس بالضرورة تاريخ العدد المطبوع."
+    return note + (f" بدء العمل التقديري: قرابة {g['starts_about']}." if g["starts_about"] else " لم يُقرأ من النص موعد بدء العمل.")
+
+
+def not_started(g: dict | None) -> list[str]:
+    if not g or not g["starts_about"] or dt.date.fromisoformat(g["starts_about"]) + PRINT_LAG <= dt.date.today():
+        return []
+    return [f"لم يثبت بدء العمل به: يبدأ قرابة {g['starts_about']} بحسب نصه وتاريخ إضافته إلى الموقع"]
+
+
+def effective_date(text: str, published: dt.date) -> str | None:
+    """تقدير بدء العمل كما يذكره آخر النص: «يعمل به بعد (مائة وثمانين) يوماً من تاريخ نشره». إن لم تُقرأ الصيغة يعيد None (لا تخمين)."""
+    t = re.sub(r"[\u064B-\u0652\u200e\u200f]", "", text)[-1500:].replace("ة", "ه")
+    m = None
+    for m in re.finditer(r"يعمل\s+(?:بهذا\s+النظام|بالنظام|باللائحه|به|بها)\s+(?:(?:بعد|بمضي)\s+(?:مضي\s+)?\(?([^()]{3,20}?)\)?\s+يوما?\s+)?من\s+تاريخ\s+نشر", t):
+        pass
+    if not m:
+        return None
+    if not m[1]:
+        return published.isoformat()
+    days = _DAYS.get(re.sub(r"\s+", " ", m[1]).strip())
+    return (published + dt.timedelta(days=days)).isoformat() if days else None
+
+
 def detect_kind(resp: Resp) -> tuple[str, str]:
     """(mime, اسم ملف) من البصمة الفعلية أولاً ثم نوع المحتوى."""
     b = resp.content
@@ -253,13 +302,24 @@ def _fail(target_id: int, status: str, err: str):
 
 
 def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | None = None, acquired_via: str = "direct") -> dict:
+    """يجمع الهدف من رابطه الرسمي، فإن تعذر جُرّبت صفحة الجريدة الرسمية للوثيقة نفسها إن كانت معروفة."""
+    run_id = run_id or new_run_id()
+    res = _fetch_target(target_id, fetch, run_id, acquired_via)
+    t = q1("SELECT title, official_url FROM collection_targets WHERE id=?", (target_id,))
+    alt = reg.UQN_DISCOVERED.get(t["title"])
+    if res["status"] == "failed" and alt and t["official_url"] in reg.BOE_DISCOVERED.values():
+        res = _fetch_target(target_id, fetch, run_id, acquired_via, url=alt)
+    return res
+
+
+def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_via: str, url: str | None = None) -> dict:
     fetch = fetch or http_fetch
     run_id = run_id or new_run_id()
     t = q1("SELECT * FROM collection_targets WHERE id=?", (target_id,))
     if not t:
         raise LookupError("الهدف غير موجود")
     t = dict(t)
-    url = t["official_url"]
+    url = url or t["official_url"]
     if not url:
         _fail(target_id, "url_unknown", "لا يوجد رابط رسمي معروف؛ يلزم اكتشافه من قاعدة هيئة الخبراء")
         return {"status": "url_unknown"}
@@ -304,8 +364,14 @@ def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | Non
     text, method, err = extract(mime, fname, r.content)
     if err:
         _log(run_id, "extract", url, "extract_failed", source_id=src["id"], target_id=target_id, detail=err)
+    page_text = html_to_text(r.content) if mime == "text/html" else text
+    gazette = parse_gazette(page_text) if src["allowed_domain"] == GAZETTE_DOMAIN and mime == "text/html" else None
+    if gazette:
+        text = gazette["text"]
     meta = {
-        "title": t["title"], "doc_type": t["expected_doc_type"],
+        "title": gazette["title"] if gazette else t["title"],
+        "status_evidence": gazette and gazette_evidence(gazette),
+        "doc_type": t["expected_doc_type"],
         "issuer": "لم تُحدد — يحددها المراجع من نص الوثيقة", "source_id": src["id"],
         "domain_code": q1("SELECT case_domain_code FROM legal_sectors WHERE code=?", (t["sector_code"],))["case_domain_code"],
         "legal_status": "unverified", "official_url": url, "file_url": url, "is_demo": 0,
@@ -323,8 +389,9 @@ def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | Non
     if err:
         library.set_extraction_quality(vid, "poor", err)
     # قرار المالك D1: اعتماد آلي من المصدر الرسمي بشروط صارمة، وإلا يبقى قيد المراجعة مع السبب
-    page_text = html_to_text(r.content) if mime == "text/html" else text
-    auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest)
+    amendment = reg.KNOWN_LATER_AMENDMENTS.get(url)
+    auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest,
+                                  blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette))
     with tx() as c:
         res = f"معتمدة آلياً ({auto['status']})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
         c.execute("UPDATE collection_targets SET auto_result=? WHERE id=?", (res[:1000], target_id))
@@ -334,7 +401,26 @@ def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | Non
             "extract_error": err, "auto_approved": auto["approved"], "auto_reasons": auto["reasons"], "legal_status": auto["status"]}
 
 
+def _cache_robots(fetch: Fetcher) -> Fetcher:
+    """يقرأ robots.txt لكل موقع مرة واحدة في الجولة، فلا ينتظر موقعاً لا يستجيب مرة لكل وثيقة."""
+    seen: dict[str, Resp | FetchError] = {}
+
+    def cached(url: str) -> Resp:
+        if not url.endswith("/robots.txt"):
+            return fetch(url)
+        if url not in seen:
+            try:
+                seen[url] = fetch(url)
+            except FetchError as e:
+                seen[url] = e
+        if isinstance(seen[url], FetchError):
+            raise seen[url]
+        return seen[url]
+    return cached
+
+
 def fetch_pending(fetch: Fetcher | None = None, limit: int = 50, delay: float = 1.0, acquired_via: str = "direct") -> dict:
+    fetch = _cache_robots(fetch or http_fetch)
     run_id = new_run_id()
     out: dict[str, int] = {}
     ids = [r["id"] for r in q("""SELECT id FROM collection_targets WHERE status IN ('pending','failed') AND official_url IS NOT NULL

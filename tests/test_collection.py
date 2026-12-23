@@ -45,7 +45,8 @@ def test_registry_seeded_and_idempotent(client):
     assert q1("SELECT COUNT(*) n FROM sources")["n"] == n_sources
     # لا رابط مخمَّن: الروابط المعروفة هي ما ورد نصاً في ملف التأسيس وما اكتُشف ببحث مقيد بنطاق هيئة الخبراء
     urls = {r["official_url"] for r in q("SELECT official_url FROM collection_targets WHERE official_url IS NOT NULL AND origin!='test'")}
-    assert urls == {reg.URL_ETRANS, reg.URL_ECOM, reg.URL_PDPL, "https://dgp.sdaia.gov.sa/wps/portal/pdp/knowledgecenter/details/GPDPL"} | set(reg.BOE_DISCOVERED.values())
+    assert urls == {reg.URL_ETRANS, reg.URL_ECOM, reg.URL_PDPL, "https://dgp.sdaia.gov.sa/wps/portal/pdp/knowledgecenter/details/GPDPL"} | set(reg.BOE_DISCOVERED.values()) \
+        | {t["official_url"] for t in reg.TARGETS if t["official_url"] and t["official_url"].startswith("https://www.uqn.gov.sa/")}
     assert all(u.startswith("https://laws.boe.gov.sa/") for u in reg.BOE_DISCOVERED.values())
     assert q1("SELECT COUNT(*) n FROM collection_targets WHERE official_url IS NULL AND status!='url_unknown' AND origin!='test'")["n"] == 0
 
