@@ -184,19 +184,53 @@ def merge(body: str, amendments: list[str], changed: bool) -> tuple[str, str]:
     return (text, how) if text else (UNMERGED, "unmerged")
 
 
+def _number(phrase: str) -> int | None:
+    """رقم المادة من ترتيب مكتوب بالحروف، ولو بأخطاء الصفحات: «الثانية عشر» و«الخامسة الثلاثون» و«الحادية و الستون»."""
+    phrase = re.sub(r"\s+و\s+(?=ال)", " و", re.sub(r"[()]", " ", _HARAKAT.sub("", phrase))).strip()
+    return arabic._ordinal_to_int(re.sub(r"(?<=[ةهى]) عشر(?!\S)", " عشرة", phrase))
+
+
 def _heading(heads: list[str]) -> str | None:
-    """عنوان المادة بصيغة واحدة. تكتبه الصفحات أيضاً «مادة (1) تعريفات» و«مادة12» و«التاسعة عشرة» و«مادة (15 مكرر)»."""
-    for h in reversed(heads):
-        if h.startswith("(") and h.endswith(")"):
-            h = h[1:-1].strip()
-        m = re.match(r"(?:ال)?مادة\s*\(?\s*([0-9٠-٩]+)\s*(مكرر[ةاً]*)?\s*\)?", h)
+    """عنوان المادة بصيغة واحدة. تكتبه الصفحات أيضاً «مادة (1) تعريفات» و«مادة12» و«المادة رقم (3)» و«التاسعة عشرة»
+    و«مادة (15 مكرر)»، وقد يسبقه في السطر نفسه عنوان الفصل: «التعريفات المادة الأولى»."""
+    clean = [re.sub(rf"^[{_QUOTES}\s]+|[{_QUOTES}\s:]+$", "", h) for h in heads]
+    clean = [h[1:-1].strip() if h.startswith("(") and h.endswith(")") else h for h in clean if h]
+    for h in reversed(clean):
+        m = re.match(r"(?:ال)?مادة\s*(?:رقم\s*)?\(?\s*([0-9٠-٩]+)\s*(مكرر[ةاً]*)?\s*\)?", h)
         if m:
             return f"المادة ({m[1]})" + (" مكرر" if m[2] or "مكرر" in h else "")
+        name, _, title = re.sub(r"^المادة\s+", "", h).partition(":")
+        n = _number(re.sub(r"\(?\s*[-–]?\s*مكرر[ةاً]*\s*\)?", " ", name))
+        if n:
+            return f"المادة ({n})" + (" مكرر" if "مكرر" in name else "") + (f": {title.strip()}" if title.strip() else "")
         if h.startswith("المادة"):
             return h
         if arabic.split_articles(f"المادة {h}:\nنص")[0]["article_no"]:
             return f"المادة {h}"
+    for h in reversed(clean):
+        m = re.search(r"\sالمادة\s+([^:()]+?)\s*\)?$", h)
+        if m and _number(m[1]):
+            return f"المادة ({_number(m[1])})"
     return None
+
+
+def _own_heading(article: str, text: str) -> str | None:
+    """يحذف عنوان المادة إذا أعاده النص المستبدل («المادة الخامسة: …»). None إن كان العنوان لمادة أخرى."""
+    m = re.match(r"المادة\s+([^:：\n]{3,60}?)\s*[:：]\s*", text)
+    n = _number(m[1]) if m else None
+    if not n:
+        return text
+    return text[m.end():] if article.startswith(f"المادة ({n})") else None
+
+
+def _in_order(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """بعض الصفحات تعرض مادتين بترتيب معكوس. يُعاد الترتيب فقط إذا كانت الأرقام كاملة من 1 بلا تكرار."""
+    nums = [int(m[1].translate(arabic.ARABIC_DIGITS)) if (m := re.match(r"المادة \(([0-9٠-٩]+)\)", a)) else 0 for a, _ in parts]
+    main = [n for n, (a, _) in zip(nums, parts) if "مكرر" not in a]
+    if sorted(main) != list(range(1, len(main) + 1)):
+        return parts
+    order = sorted(range(len(parts)), key=lambda i: (nums[i], "مكرر" in parts[i][0]))
+    return [parts[i] for i in order]
 
 
 def extract(html_bytes: bytes) -> tuple[str, dict] | None:
@@ -214,6 +248,19 @@ def extract(html_bytes: bytes) -> tuple[str, dict] | None:
             stats["unnamed"] += 1
             continue
         text, how = merge(item["body"], item["amendments"], item["changed"])
+        if how == "merged":
+            text = _own_heading(article, text)
+            if text is None:
+                text, how = UNMERGED, "unmerged"
+        if out and out[-1] == (article, text):  # الصفحة تكرر المادة نفسها بنصها حرفياً
+            continue
         stats[how] += 1
-        out.append(f"{article}:\n{text}")
-    return ("\n".join(out), stats) if out else None
+        out.append((article, text))
+    # صفحة تلصق المادة التالية بنصها في ذيل ما قبلها ثم تعرضها مستقلة: يُحذف الملصق إن طابقها حرفياً
+    for i, (following, text) in enumerate(out[1:]):
+        article, previous = out[i]
+        head, sep, tail = previous.rpartition("\nالمادة ")
+        if sep and (m := re.match(r"([^:：\n]{3,60}?)\s*[:：]\s*", tail)) and following == f"المادة ({_number(m[1])})" \
+                and tail[m.end():].split() == text.split():
+            out[i] = (article, head.rstrip())
+    return ("\n".join(f"{a}:\n{t}" for a, t in _in_order(out)), stats) if out else None

@@ -17,7 +17,7 @@ def test_unchanged_and_full_replacement():
     text, stats = run(item("المادة الأولى", "نص أول."),
                       item("المادة الثانية", "نص قديم.", 'عُدلت هذه المادة بموجب مرسوم وتاريخ 1436/1/1هـ، لتكون بالنص الآتي: "نص أوسط".',
                            'وعدلت هذه المادة بتاريخ 1446/2/8هـ لتكون بالنص الآتي: "نص جديد".'))
-    assert text == "المادة الأولى:\nنص أول.\nالمادة الثانية:\nنص جديد"
+    assert text == "المادة (1):\nنص أول.\nالمادة (2):\nنص جديد"
     assert stats == {"original": 1, "merged": 1, "deleted": 0, "unmerged": 0, "unnamed": 0}
 
 
@@ -45,7 +45,7 @@ def test_other_pages_are_left_alone():
 
 def test_list_numbers_are_kept():
     text, _ = run(item("المادة السادسة", "<ol><li>أولاً.</li><li>ثانياً.</li></ol>"))
-    assert text == "المادة السادسة:\n1- أولاً.\n2- ثانياً."
+    assert text == "المادة (6):\n1- أولاً.\n2- ثانياً."
 
 
 def test_quote_spanning_several_amendments_is_not_merged():
@@ -54,7 +54,7 @@ def test_quote_spanning_several_amendments_is_not_merged():
 
 
 def test_article_headings_written_in_other_forms():
-    text, stats = run(item("مادة (1) تعريفات:", "أ."), item("مادة2", "ب."), item("مادة (2 مكرر)", "ج."), item("( الثانية مكرر )", "ج."), item("الثالثة", "د."), item("خاتمة", "هـ."))
+    text, stats = run(item("مادة (1) تعريفات:", "أ."), item("مادة2", "ب."), item("مادة (2 مكرر)", "ج."), item("( الثانية مكرر )", "ج2."), item("الثالثة", "د."), item("خاتمة", "هـ."))
     assert [(a["article_no"], a["label"]) for a in arabic.split_articles(text)] == [
         (1, "المادة (1)"), (2, "المادة (2)"), (2, "المادة (2) مكرر"), (2, "المادة (2) مكرر"), (3, "المادة (3)")]
     assert stats["unnamed"] == 1
@@ -62,7 +62,7 @@ def test_article_headings_written_in_other_forms():
 
 def test_heading_repeated_inside_replacement():
     text, _ = run(item("المادة الثالثة عشرة", "قديم.", 'عُدلت هذه المادة وتاريخ 1440/1/9هـ لتصبح بالنص الآتي: "المادة (الثالثة عشرة): نص جديد".'))
-    assert text == "المادة الثالثة عشرة:\nنص جديد"
+    assert text == "المادة (13):\nنص جديد"
 
 
 LIST = "نص تمهيدي:<br>1- الأول.<br>2- الثاني.<br>3- الثالث."
@@ -103,3 +103,43 @@ def test_amendments_apply_in_order_and_an_unknown_one_poisons_the_rest():
 def test_article_deleted_with_its_chapter():
     text, stats = run(item("المادة السادسة", "قديم.", "- حُذفت هذه المادة وذلك بموجب مرسوم وتاريخ 1442/11/14هـ، الذي نص على حذف (الفصل الثالث) من النظام."))
     assert stats["deleted"] == 1 and text.endswith(boe.DELETED)
+
+
+def test_more_heading_forms_found_on_official_pages():
+    for title, label in (("المادة الثانية عشر", "المادة (12)"), ("المادة الخامسة الثلاثون", "المادة (35)"),
+                         ("المادة الحادية و الستون : حق المصلحة", "المادة (61): حق المصلحة"), ("المادة رقم (3)", "المادة (3)"),
+                         ("التعريفات المادة الأولى:", "المادة (1)"), ("المحافظ وموظفو البنك ( المادة الثالثة عشرة )", "المادة (13)"),
+                         ('" المادة التاسعة والأربعون - مكرر"', "المادة (49) مكرر"), ("المادة الخمسون بعد المائة: دعاوى", "المادة (150): دعاوى")):
+        assert boe._heading([title]) == label, title
+
+
+def test_replacement_that_repeats_its_own_heading():
+    note = 'عُدلت هذه المادة وتاريخ 1446/11/7هـ، لتكون بالنص الآتي: "المادة %s: نص جديد"'
+    text, stats = run(item("المادة الخامسة", "قديم.", note % "الخامسة"))
+    assert text == "المادة (5):\nنص جديد" and stats["merged"] == 1
+    assert boe.UNMERGED in run(item("المادة الخامسة", "قديم.", note % "السادسة"))[0]
+
+
+def test_swapped_articles_are_put_in_order_only_when_numbering_is_complete():
+    first, second, third = item("المادة الأولى", "أ."), item("المادة الثانية", "ب."), item("المادة الثالثة", "ج.")
+    assert [a["article_no"] for a in arabic.split_articles(run(first, third, second)[0])] == [1, 2, 3]
+    assert [a["article_no"] for a in arabic.split_articles(run(third, first)[0])] == [3, 1]
+
+
+def test_article_printed_twice_with_the_same_text_is_kept_once():
+    again = item("المادة الأولى", "أ.")
+    assert [a["article_no"] for a in arabic.split_articles(run(again, again, item("المادة الثانية", "ب."))[0])] == [1, 2]
+    assert len(arabic.split_articles(run(again, item("المادة الأولى", "نص آخر."))[0])) == 2, "اختلاف النص يبقى ظاهراً ليوقف الاعتماد"
+
+
+def test_document_page_notice_matches_the_hidden_text():
+    from pathlib import Path
+    phrase = "ولم يُدمج تعديلها آلياً"
+    assert phrase in boe.UNMERGED and phrase in (Path(__file__).parent.parent / "static" / "app.js").read_text(encoding="utf-8")
+
+
+def test_next_article_pasted_into_the_previous_one_is_removed_only_when_identical():
+    nxt = item("المادة الثانية", "ب.")
+    text, _ = run(item("المادة الأولى", "أ.<br>المادة الثانية:<br>ب."), nxt)
+    assert text == "المادة (1):\nأ.\nالمادة (2):\nب."
+    assert "نص مختلف" in run(item("المادة الأولى", "أ.<br>المادة الثانية:<br>نص مختلف."), nxt)[0]

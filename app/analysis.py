@@ -372,7 +372,8 @@ def run_analysis(case: dict, user: dict) -> dict:
     prediction = arabic.asks_prediction(query_text)
     urgent = bool(URGENT_RX.search(arabic.normalize(query_text)) or URGENT_RX.search(query_text))
 
-    retrieved = library.search_articles(query_text, limit=8, org_id=user.get("org_id"), domains_boost=domains, domains_only=domains[:2] or None)
+    retrieved = library.search_articles(query_text, limit=24, org_id=user.get("org_id"), domains_boost=domains, domains_only=domains[:2] or None)
+    retrieved = [r for r in retrieved if in_scope(query_text, r["title"])][:8]
     retrieved = [r for r in retrieved if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة"]
     retrieved = [r for r in retrieved if topically_relevant(query_text, r)]
     qtok = set(arabic.tokens(query_text, expand=True))
@@ -663,6 +664,17 @@ def _domain_keyword_stems() -> dict[str, set[str]]:
     for d in q("SELECT code, keywords FROM domains WHERE parent_id IS NULL"):
         out[d["code"]] = {arabic.light_stem(arabic.normalize(k)) for k in (d["keywords"] or "").split(",") if k.strip() and " " not in k.strip()}
     return out
+
+
+# أنظمة لا تسري إلا على جهات حكومية أو موظفيها، وألفاظها تشبه ألفاظ العلاقات الخاصة (إيجار، إخلاء، فصل)
+_GOVERNMENT_ONLY = {"نظام استئجار الدولة للعقار", "نظام الخدمة المدنية", "نظام الانضباط الوظيفي"}
+_GOVERNMENT_RX = re.compile(r"حكوم|وزار|الدول[ةه]|بلدي|اماره|مدرس[ةه] عام|جه[ةه] عام|خدم[ةه] مدني|الخدم[ةه] المدني|قطاع عام|القطاع العام|موظف عام")
+
+
+def in_scope(query_text: str, title: str) -> bool:
+    """لا يُستشهد بنظام خاص بالجهات الحكومية إلا إذا ذكر السؤال جهة حكومية أو ذكر النظام نفسه."""
+    q = arabic.normalize(query_text)
+    return title not in _GOVERNMENT_ONLY or bool(_GOVERNMENT_RX.search(q)) or arabic.normalize(title) in q
 
 
 def topically_relevant(query_text: str, article: dict) -> bool:

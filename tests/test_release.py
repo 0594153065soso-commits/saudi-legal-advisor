@@ -187,3 +187,13 @@ def test_topic_gate_rejects_single_generic_or_ambiguous_overlap():
     # كلمة مميِّزة لمجال المادة تكفي
     assert analysis.topically_relevant("وصلني إنذار إخلاء", lease)
     assert analysis.topically_relevant("الشركة فصلتني وما صرفوا راتبي", employer)
+
+
+def test_government_only_laws_are_not_cited_for_private_disputes():
+    from app import analysis
+    rent = "نظام استئجار الدولة للعقار"
+    assert not analysis.in_scope("المستأجر لم يدفع إيجار الشقة منذ أربعة أشهر وأريد إخلاءه", rent)
+    assert analysis.in_scope("استأجرت وزارة الصحة مبناي ولم تدفع الأجرة", rent)
+    assert not analysis.in_scope("فصلتني الشركة بدون إشعار", "نظام الانضباط الوظيفي")
+    assert analysis.in_scope("أنا موظف حكومي وصدر علي جزاء", "نظام الانضباط الوظيفي")
+    assert analysis.in_scope("فصلتني الشركة بدون إشعار", "نظام العمل")

@@ -597,6 +597,7 @@ async function pageDoc(id, params) {
   try {
     const d = await api(`/library/documents/${id}` + (params.get("version") ? `?version_id=${params.get("version")}` : ""));
     const target = Number(params.get("article"));
+    const hidden = d.articles.filter((a) => a.text.includes("ولم يُدمج تعديلها آلياً")); // app/boe.py: UNMERGED
     const vSel = h("select", { "aria-label": "الإصدار" }, d.versions.map((v) => h("option", { value: v.id, selected: v.id === d.shown_version_id }, `الإصدار ${v.version_no} — ${d.versions.length && v.review_status === "approved" ? "المعتمد الحالي" : v.review_status === "superseded" ? "سابق" : v.review_status} (${fmtDate(v.created_at)})`)));
     vSel.addEventListener("change", () => { location.hash = `#/doc/${id}?version=${vSel.value}`; });
     const diffBox = h("div");
@@ -604,6 +605,7 @@ async function pageDoc(id, params) {
     render(
       h("p", { class: "muted small" }, h("a", { href: "#/library" }, "المكتبة"), " / ", d.title),
       h("h1", {}, d.title), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, STATUS_WARNINGS[d.approval_mode] ? h("div", { class: "notice warn" }, STATUS_WARNINGS[d.approval_mode]) : null,
+      hidden.length ? h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), `نص ${hidden.length} من مواد هذه الوثيقة غير معروض لأن تعديلها لم يُدمج آلياً، فلا تعتمد عليها الإجابات: ${hidden.map((a) => a.label.replace("المادة ", "")).join("، ")}. راجعها في الرابط الرسمي.`) : null,
       h("div", { class: "card" }, h("dl", { class: "kv" },
         h("dt", {}, "النوع"), h("dd", {}, d.doc_type_ar), h("dt", {}, "الجهة المصدرة"), h("dd", {}, d.issuer), h("dt", {}, "الرقم"), h("dd", {}, d.doc_number || "—"),
         h("dt", {}, "الحالة"), h("dd", {}, statusBadge(d.legal_status, d.legal_status_ar), approvalBadge(d.approval_mode), d.status_evidence ? h("span", { class: "small muted" }, " السند: ", d.status_evidence) : null),
