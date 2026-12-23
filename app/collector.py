@@ -436,16 +436,36 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
             "extract_error": err, "auto_approved": auto["approved"], "auto_reasons": auto["reasons"], "legal_status": auto["status"]}
 
 
-def _cache_robots(fetch: Fetcher) -> Fetcher:
-    """يقرأ robots.txt لكل موقع مرة واحدة في الجولة، فلا ينتظر موقعاً لا يستجيب مرة لكل وثيقة."""
+def _crawl_delay(r: Resp) -> float:
+    if r.status >= 400:
+        return 0.0
+    rp = RobotFileParser()
+    rp.parse(r.content.decode("utf-8", "replace").splitlines())
+    return float(rp.crawl_delay(USER_AGENT) or 0)
+
+
+def _cache_robots(fetch: Fetcher, polite: bool = False) -> Fetcher:
+    """يقرأ robots.txt لكل موقع مرة واحدة في الجولة، فلا ينتظر موقعاً لا يستجيب مرة لكل وثيقة.
+    مع polite ينتظر بين كل طلبين للموقع نفسه المهلة التي يطلبها الموقع في Crawl-delay."""
     seen: dict[str, Resp | FetchError] = {}
+    waits: dict[str, float] = {}
+    last: dict[str, float] = {}
 
     def cached(url: str) -> Resp:
+        host = urlparse(url).netloc
         if not url.endswith("/robots.txt"):
-            return fetch(url)
+            if waits.get(host):
+                time.sleep(max(0.0, last[host] + waits[host] - time.monotonic()))
+            try:
+                return fetch(url)
+            finally:
+                last[host] = time.monotonic()
         if url not in seen:
             try:
                 seen[url] = fetch(url)
+                last[host] = time.monotonic()
+                if polite:
+                    waits[host] = _crawl_delay(seen[url])
             except FetchError as e:
                 seen[url] = e
         if isinstance(seen[url], FetchError):
@@ -455,7 +475,7 @@ def _cache_robots(fetch: Fetcher) -> Fetcher:
 
 
 def fetch_pending(fetch: Fetcher | None = None, limit: int = 50, delay: float = 1.0, acquired_via: str = "direct") -> dict:
-    fetch = _cache_robots(fetch or http_fetch)
+    fetch = _cache_robots(fetch or http_fetch, polite=delay > 0)
     run_id = new_run_id()
     out: dict[str, int] = {}
     ids = [r["id"] for r in q("""SELECT id FROM collection_targets WHERE status IN ('pending','failed') AND official_url IS NOT NULL

@@ -394,8 +394,12 @@ GAZETTE_WITH_WARNING = {
 }
 
 for _t in TARGETS:
-    if not _t["official_url"] and _t["title"] in BOE_DISCOVERED and _t["source_domain"] == BOE:
+    if _t["title"] in BOE_DISCOVERED and _t["source_domain"] == BOE and not _t["official_url"]:
         _t["official_url"] = BOE_DISCOVERED[_t["title"]]
+    elif _t["title"] in BOE_DISCOVERED and _t["source_domain"] == "uqn.gov.sa":
+        # صفحة هيئة الخبراء تذكر حالة النظام وتعديلاته؛ يبقى نص أم القرى بديلاً إذا تعذر الوصول إليها
+        UQN_DISCOVERED.setdefault(_t["title"], _t["official_url"])
+        _t["official_url"], _t["source_domain"] = BOE_DISCOVERED[_t["title"]], BOE
     if not _t["official_url"]:
         _t["official_url"] = UQN_DISCOVERED.get(_t["title"])
 _missing = (set(BOE_DISCOVERED) | set(UQN_DISCOVERED)) - {t["title"] for t in TARGETS}

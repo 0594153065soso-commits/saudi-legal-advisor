@@ -125,3 +125,20 @@ def test_owner_approved_gazette_text_is_used_with_warning(client, monkeypatch):
         with tx() as c:
             c.execute("UPDATE documents SET is_enabled=0 WHERE id=?", (d["id"],))
         library._INDEX.invalidate()
+
+
+def test_crawl_delay_is_honoured_between_requests_to_the_same_site(monkeypatch):
+    slept = []
+    monkeypatch.setattr(collector.time, "sleep", slept.append)
+    monkeypatch.setattr(collector.time, "monotonic", lambda: 100.0)
+    f = fake({"https://laws.boe.gov.sa/robots.txt": collector.Resp(200, b"User-agent: *\nCrawl-delay: 10\nDisallow: /private/\n"),
+              "*": collector.Resp(200, b"x")})
+    c = collector._cache_robots(f, polite=True)
+    c("https://laws.boe.gov.sa/robots.txt")
+    c("https://laws.boe.gov.sa/a")
+    c("https://www.uqn.gov.sa/b")
+    assert slept == [10.0]
+    c = collector._cache_robots(f)
+    c("https://laws.boe.gov.sa/robots.txt")
+    c("https://laws.boe.gov.sa/a")
+    assert slept == [10.0], "استيراد الحزمة لا يطلب من الموقع شيئاً فلا ينتظر"

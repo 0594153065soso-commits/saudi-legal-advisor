@@ -64,6 +64,8 @@ def _safe_unzip(zpath: Path) -> Path:
     out = Path(tempfile.mkdtemp(prefix="bundle-"))
     with zipfile.ZipFile(zpath) as z:
         names = [n for n in z.namelist() if not n.endswith("/")]
+        # فهرسا عناوين هيئة الخبراء يرافقان الحزمة للاطلاع فقط ولا يُستخرجان
+        names = [n for n in names if n.rsplit("/", 1)[-1] not in ("boe-index.json", "boe-matches.json")]
         bad = [n for n in names if not ok.match(n)]
         if bad:
             raise ValueError(f"ملفات غير متوقعة في الحزمة: {bad[:3]}")
