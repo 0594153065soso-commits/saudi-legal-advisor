@@ -50,5 +50,5 @@ python scripts/collect.py import-bundle bundle.zip       # هنا
 
 | الطريقة | المصدر | القائمة |
 |---|---|---|
-| `auto_gazette` | أم القرى | `GAZETTE_WITH_WARNING` (27) |
+| `auto_gazette` | أم القرى | `GAZETTE_WITH_WARNING` (41: قراران للمالك، 27 ثم 14) |
 | `auto_consolidated` | نسخة موحدة من الوزارة المختصة | `CONSOLIDATED_WITH_WARNING` (نظام العمل) |

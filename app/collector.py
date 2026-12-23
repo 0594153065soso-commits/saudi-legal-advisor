@@ -425,7 +425,8 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
                                   blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette) + boe_blockers
                                   + (["ملف PDF يحتاج مستخرج التخطيط (requirements-collect.txt)؛ المستخرج العام يعكس حروفه"]
                                      if url in reg.CONSOLIDATED_WITH_WARNING and method != "pdf-layout" else []),
-                                  warned_mode="auto_gazette" if gazette and gazette["starts_about"] and url in reg.GAZETTE_WITH_WARNING
+                                  warned_mode="auto_gazette" if gazette and (gazette["starts_about"] or url in reg.GAZETTE_START_UNREAD)
+                                  and url in reg.GAZETTE_WITH_WARNING
                                   else "auto_consolidated" if url in reg.CONSOLIDATED_WITH_WARNING else None)
     with tx() as c:
         res = f"معتمدة آلياً ({auto['status'] or 'مع تنبيه: حالته الحالية غير متحقق منها'})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
