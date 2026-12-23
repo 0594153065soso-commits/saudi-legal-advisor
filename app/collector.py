@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 from . import auto_approval, legal_registry as reg
-from . import library, pdf_layout
+from . import boe, library, pdf_layout
 from .db import q, q1, rows, tx
 
 USER_AGENT = "SaudiLegalAdvisorCollector/0.1 (+official-sources-indexing; respects robots.txt)"
@@ -190,6 +190,7 @@ def html_to_text(data: bytes) -> str:
 
 
 GAZETTE_DOMAIN = "uqn.gov.sa"
+BOE_DOMAIN = "laws.boe.gov.sa"
 _GAZETTE_HEAD = re.compile(r"\n\s*(1[34]\d\d-\d{1,2}-\d{1,2})\s+الموافق\s+(\d{2})-(\d{2})-(\d{4})\s*\n")
 _DAYS = {"ثلاثين": 30, "ستين": 60, "تسعين": 90, "مائه وعشرين": 120, "مائه وثمانين": 180}
 
@@ -306,9 +307,15 @@ def _fail(target_id: int, status: str, err: str):
 def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | None = None, acquired_via: str = "direct") -> dict:
     """يجمع الهدف من رابطه الرسمي، فإن تعذر جُرّبت صفحة الجريدة الرسمية للوثيقة نفسها إن كانت معروفة."""
     run_id = run_id or new_run_id()
-    res = _fetch_target(target_id, fetch, run_id, acquired_via)
     t = q1("SELECT title, official_url FROM collection_targets WHERE id=?", (target_id,))
-    alt = reg.MINISTRY_COPIES.get(t["title"]) or reg.UQN_DISCOVERED.get(t["title"])
+    # نسخة الوزارة الموحدة أولاً حيث توجد: متن هيئة الخبراء للمواد المعدلة هو النص الأصلي (app/boe.py)
+    ministry = reg.MINISTRY_COPIES.get(t["title"]) if t else None
+    if ministry:
+        res = _fetch_target(target_id, fetch, run_id, acquired_via, url=ministry)
+        if res["status"] != "failed":
+            return res
+    res = _fetch_target(target_id, fetch, run_id, acquired_via)
+    alt = reg.UQN_DISCOVERED.get(t["title"])
     if res["status"] == "failed" and alt and t["official_url"] in reg.BOE_DISCOVERED.values():
         res = _fetch_target(target_id, fetch, run_id, acquired_via, url=alt)
     return res
@@ -370,6 +377,13 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     gazette = parse_gazette(page_text) if src["allowed_domain"] == GAZETTE_DOMAIN and mime == "text/html" else None
     if gazette:
         text = gazette["text"]
+    boe_stats, boe_blockers = None, []
+    if src["allowed_domain"] == BOE_DOMAIN and mime == "text/html":
+        parsed = boe.extract(r.content)
+        if parsed:
+            (text, boe_stats), method = parsed, "boe-html"
+        elif "تعديلات المادة" in page_text:
+            boe_blockers = ["صفحة فيها تعديلات ولم يُعرف تركيبها، ومتن المادة المعدلة هو نصها القديم"]
     meta = {
         "title": gazette["title"] if gazette else t["title"],
         "status_evidence": gazette_evidence(gazette) if gazette else reg.CONSOLIDATED_WITH_WARNING.get(url),
@@ -393,7 +407,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     # قرار المالك D1: اعتماد آلي من المصدر الرسمي بشروط صارمة، وإلا يبقى قيد المراجعة مع السبب
     amendment = reg.KNOWN_LATER_AMENDMENTS.get(url)
     auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest,
-                                  blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette)
+                                  blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette) + boe_blockers
                                   + (["ملف PDF يحتاج مستخرج التخطيط (requirements-collect.txt)؛ المستخرج العام يعكس حروفه"]
                                      if url in reg.CONSOLIDATED_WITH_WARNING and method != "pdf-layout" else []),
                                   warned_mode="auto_gazette" if gazette and gazette["starts_about"] and url in reg.GAZETTE_WITH_WARNING
@@ -403,7 +417,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
         c.execute("UPDATE collection_targets SET auto_result=? WHERE id=?", (res[:1000], target_id))
     _log(run_id, "auto_approval", url, "approved" if auto["approved"] else "pending", source_id=src["id"], target_id=target_id,
          detail="؛ ".join(auto["reasons"]) or auto_approval.AUTO_LABEL)
-    return {"status": "downloaded", "document_id": doc_id, "version_id": vid, "sha256": digest, "extraction": method,
+    return {"status": "downloaded", "boe_articles": boe_stats, "document_id": doc_id, "version_id": vid, "sha256": digest, "extraction": method,
             "extract_error": err, "auto_approved": auto["approved"], "auto_reasons": auto["reasons"], "legal_status": auto["status"]}
 
 
