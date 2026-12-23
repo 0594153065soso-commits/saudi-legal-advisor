@@ -13,6 +13,7 @@ import datetime as dt
 import hashlib
 import html as htmllib
 import re
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -46,11 +47,25 @@ class FetchError(Exception):
 Fetcher = Callable[[str], Resp]
 
 
+def _tls_verify():
+    """على ويندوز تُستخدم شهادات النظام (truststore) لأن بعض المواقع الحكومية لا ترسل سلسلة شهادتها كاملة وويندوز يكملها.
+    التحقق من الشهادة مفعّل في الحالتين."""
+    if sys.platform == "win32":
+        try:
+            import ssl
+
+            import truststore
+            return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        except ImportError:
+            pass
+    return True
+
+
 def http_fetch(url: str, timeout: float = 30.0) -> Resp:
     """جلب حقيقي عبر httpx (يحترم إعدادات الوكيل في البيئة). يحوّل الأخطاء إلى أسباب مفهومة."""
     import httpx
     try:
-        with httpx.Client(follow_redirects=True, timeout=timeout, headers={"User-Agent": USER_AGENT}) as c:
+        with httpx.Client(follow_redirects=True, timeout=timeout, verify=_tls_verify(), headers={"User-Agent": USER_AGENT}) as c:
             with c.stream("GET", url) as r:
                 buf = bytearray()
                 for chunk in r.iter_bytes():

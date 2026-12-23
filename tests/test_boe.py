@@ -1,5 +1,5 @@
 """صفحات هيئة الخبراء: لا يظهر النص القديم لمادة معدلة على أنه الحالي. النصوص اصطناعية."""
-from app import boe
+from app import arabic, boe
 
 
 def item(title, body, *amendments):
@@ -18,7 +18,7 @@ def test_unchanged_and_full_replacement():
                       item("المادة الثانية", "نص قديم.", 'عُدلت هذه المادة بموجب مرسوم وتاريخ 1436/1/1هـ، لتكون بالنص الآتي: "نص أوسط".',
                            'وعدلت هذه المادة بتاريخ 1446/2/8هـ لتكون بالنص الآتي: "نص جديد".'))
     assert text == "المادة الأولى:\nنص أول.\nالمادة الثانية:\nنص جديد"
-    assert stats == {"original": 1, "merged": 1, "deleted": 0, "unmerged": 0}
+    assert stats == {"original": 1, "merged": 1, "deleted": 0, "unmerged": 0, "unnamed": 0}
 
 
 def test_partial_or_textless_amendment_hides_the_old_text():
@@ -51,3 +51,15 @@ def test_list_numbers_are_kept():
 def test_quote_spanning_several_amendments_is_not_merged():
     note = 'تعدل المادة لتكون بالنص الآتي: "نص." ب- تعديل الفقرة (1) لتكون بالنص الآتي: "جزء".'
     assert run(item("المادة السابعة", "نص قديم.", note))[1]["unmerged"] == 1
+
+
+def test_article_headings_written_in_other_forms():
+    text, stats = run(item("مادة (1) تعريفات:", "أ."), item("مادة2", "ب."), item("مادة (2 مكرر)", "ج."), item("( الثانية مكرر )", "ج."), item("الثالثة", "د."), item("خاتمة", "هـ."))
+    assert [(a["article_no"], a["label"]) for a in arabic.split_articles(text)] == [
+        (1, "المادة (1)"), (2, "المادة (2)"), (2, "المادة (2) مكرر"), (2, "المادة (2) مكرر"), (3, "المادة (3)")]
+    assert stats["unnamed"] == 1
+
+
+def test_heading_repeated_inside_replacement():
+    text, _ = run(item("المادة الثالثة عشرة", "قديم.", 'عُدلت هذه المادة وتاريخ 1440/1/9هـ لتصبح بالنص الآتي: "المادة (الثالثة عشرة): نص جديد".'))
+    assert text == "المادة الثالثة عشرة:\nنص جديد"

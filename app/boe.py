@@ -6,6 +6,8 @@
 import re
 from html.parser import HTMLParser
 
+from . import arabic
+
 UNMERGED = "(عُدلت هذه المادة ولم يُدمج تعديلها آلياً؛ راجع نصها في الصفحة الرسمية)"
 DELETED = "(ملغاة)"
 
@@ -109,7 +111,23 @@ def merge(body: str, amendments: list[str], changed: bool) -> tuple[str, str]:
     # علامتا تنصيص تحيطان بأكثر من تعديل («...» ثم «ب- تعديل الفقرة ...») ليست استبدالاً واحداً
     if not q or re.search(r"تعديل|بالنص الآتي|بالنص التالي", _HARAKAT.sub("", q[1])):
         return UNMERGED, "unmerged"
-    return q[1], "merged"
+    # بعض الاستبدالات تعيد عنوان المادة داخل النص: «المادة (الثالثة عشرة): …»
+    return re.sub(r"^المادة\s*\([^)]{1,40}\)\s*[:：]\s*", "", q[1]), "merged"
+
+
+def _heading(heads: list[str]) -> str | None:
+    """عنوان المادة بصيغة واحدة. تكتبه الصفحات أيضاً «مادة (1) تعريفات» و«مادة12» و«التاسعة عشرة» و«مادة (15 مكرر)»."""
+    for h in reversed(heads):
+        if h.startswith("(") and h.endswith(")"):
+            h = h[1:-1].strip()
+        m = re.match(r"(?:ال)?مادة\s*\(?\s*([0-9٠-٩]+)\s*(مكرر[ةاً]*)?\s*\)?", h)
+        if m:
+            return f"المادة ({m[1]})" + (" مكرر" if m[2] or "مكرر" in h else "")
+        if h.startswith("المادة"):
+            return h
+        if arabic.split_articles(f"المادة {h}:\nنص")[0]["article_no"]:
+            return f"المادة {h}"
+    return None
 
 
 def extract(html_bytes: bytes) -> tuple[str, dict] | None:
@@ -118,12 +136,13 @@ def extract(html_bytes: bytes) -> tuple[str, dict] | None:
     page.feed(html_bytes.decode("utf-8", "replace"))
     if not page.items:
         return None
-    stats = {"original": 0, "merged": 0, "deleted": 0, "unmerged": 0}
+    stats = {"original": 0, "merged": 0, "deleted": 0, "unmerged": 0, "unnamed": 0}
     out = []
     for item in page.items:
         heads = [h.strip().rstrip(": ").strip() for h in item["title"].split("\n") if h.strip()]
-        article = next((h for h in reversed(heads) if h.startswith("المادة")), None)
+        article = _heading(heads)
         if not article:
+            stats["unnamed"] += 1
             continue
         text, how = merge(item["body"], item["amendments"], item["changed"])
         stats[how] += 1
