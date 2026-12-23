@@ -69,8 +69,11 @@ function statusBadge(code, label) {
   return h("span", { class: "badge " + cls }, label || code);
 }
 const autoBadge = (mode) => (mode === "auto_official" ? h("span", { class: "badge", title: "أُخذ النص آلياً من الجهة الحكومية الرسمية واجتاز فحوصاً آلية، ولم يراجعه محامٍ" }, "اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ") : null);
-const GAZETTE_WARNING = "النص كما نُشر في أم القرى — لم نتحقق من تعديلاته اللاحقة ولا من حالته الحالية، ولم يراجعه محامٍ";
-const approvalBadge = (mode) => (mode === "auto_gazette" ? h("span", { class: "badge warn" }, GAZETTE_WARNING) : autoBadge(mode));
+const STATUS_WARNINGS = {
+  auto_gazette: "النص كما نُشر في أم القرى — لم نتحقق من تعديلاته اللاحقة ولا من حالته الحالية، ولم يراجعه محامٍ",
+  auto_consolidated: "نسخة موحدة نشرتها الوزارة المختصة — لم نتحقق من تعديلات بعد تاريخها ولا من حالتها الحالية، ولم يراجعها محامٍ",
+};
+const approvalBadge = (mode) => (STATUS_WARNINGS[mode] ? h("span", { class: "badge warn" }, STATUS_WARNINGS[mode]) : autoBadge(mode));
 const demoBadge = (isDemo) => (isDemo ? h("span", { class: "badge warn", title: "نص مصاغ للتجربة وليس نصاً رسمياً" }, "بيانات تجريبية") : null);
 
 function logout(redirect = true) {
@@ -424,7 +427,7 @@ function analysisView(res, opts = {}) {
   };
   const out = [];
   if (res.demo_data_used) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), "هذا التحليل استند إلى «بيانات تجريبية» مصاغة لاختبار المنصة، وليست نصوصاً نظامية رسمية. لا تعتمد عليها في أي قرار."));
-  if (res.gazette_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.gazette_notice));
+  if (res.unverified_status_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.unverified_status_notice));
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
   if (res.external_ai_notice) out.push(h("div", { class: "notice" }, res.external_ai_notice));
   if (res.fallback_notice) out.push(h("div", { class: "notice warn" }, res.fallback_notice));
@@ -600,7 +603,7 @@ async function pageDoc(id, params) {
     const prev = d.versions.filter((v) => v.id !== d.shown_version_id);
     render(
       h("p", { class: "muted small" }, h("a", { href: "#/library" }, "المكتبة"), " / ", d.title),
-      h("h1", {}, d.title), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, d.approval_mode === "auto_gazette" ? h("div", { class: "notice warn" }, GAZETTE_WARNING) : null,
+      h("h1", {}, d.title), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, STATUS_WARNINGS[d.approval_mode] ? h("div", { class: "notice warn" }, STATUS_WARNINGS[d.approval_mode]) : null,
       h("div", { class: "card" }, h("dl", { class: "kv" },
         h("dt", {}, "النوع"), h("dd", {}, d.doc_type_ar), h("dt", {}, "الجهة المصدرة"), h("dd", {}, d.issuer), h("dt", {}, "الرقم"), h("dd", {}, d.doc_number || "—"),
         h("dt", {}, "الحالة"), h("dd", {}, statusBadge(d.legal_status, d.legal_status_ar), approvalBadge(d.approval_mode), d.status_evidence ? h("span", { class: "small muted" }, " السند: ", d.status_evidence) : null),

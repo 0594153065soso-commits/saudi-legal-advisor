@@ -4,7 +4,7 @@ import json
 import re
 
 from . import arabic, library
-from .auto_approval import AUTO_LABEL, GAZETTE_LABEL, label as approval_label
+from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
 from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
@@ -503,8 +503,9 @@ def run_analysis(case: dict, user: dict) -> dict:
     if any(lt.get("approval_mode") == "auto_official" for lt in legal_texts):
         result["auto_approval_notice"] = (AUTO_LABEL + ". النصوص المستشهد بها أُخذت كما نشرتها الجهة الرسمية وتُعرض مع رابطها؛ "
                                           "راجع الرابط الرسمي قبل الاعتماد عليها في إجراء مهم.")
-    if any(lt.get("approval_mode") == "auto_gazette" for lt in legal_texts):
-        result["gazette_notice"] = (GAZETTE_LABEL + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
+    warned = sorted({lt["approval_mode"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})
+    if warned:
+        result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
                                     "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
     if prediction:
         result["prediction_notice"] = "لا نتنبأ بحكم المحكمة ولا نعطي نسب فوز؛ نعرض النصوص والعوامل التي قد تؤثر في الموقف فقط."

@@ -158,6 +158,15 @@ def parse_article_ref(query: str) -> dict | None:
     return {"article_no": n, "title_hint": [t for t in tokens(hint) if t not in ("نظام", "لائحه", "اللائحه", "النظام")] if hint else []}
 
 
+# عنوان باب أو فصل في ذيل المادة يخص ما بعدها: سطر مستقل «الباب الثاني» يليه عنوانه (أسطر قصيرة بلا نقطة ختام)
+_TRAILING_HEADING = re.compile(r"\n(?:الباب|الفصل) +(?:ال\S+)(?: +(?:عشر|و?ال\S+))?\s*:?(?:\n[^\n.]{1,90}){0,5}$")
+
+
+def _strip_trailing_heading(body: str) -> str:
+    m = _TRAILING_HEADING.search(body)
+    return body[: m.start()].rstrip() if m else body
+
+
 def split_articles(full_text: str) -> list[dict]:
     """يقسم النص إلى مواد. يعيد [{article_no, label, text}] بحسب ترتيبها. نص بلا مواد يُعامل كفقرة واحدة رقمها 0."""
     matches = list(_ARTICLE_RE.finditer(full_text))
@@ -178,7 +187,11 @@ def split_articles(full_text: str) -> list[dict]:
                 continue
         end = matches[i + 1].start() if i + 1 < len(matches) else len(full_text)
         body = full_text[m.end():end].strip()
-        out.append({"article_no": n, "label": f"المادة ({n})", "text": body})
+        if i + 1 < len(matches):
+            body = _strip_trailing_heading(body)
+        # «المادة الحادية عشرة مكرر:» مادة مستقلة تلي المادة 11 وتحمل رقمها
+        bis = re.match(r"\(?مكرر[ةاً]*\)?\s*:\s*", body)
+        out.append({"article_no": n, "label": f"المادة ({n})" + (" مكرر" if bis else ""), "text": body[bis.end():] if bis else body})
     return out
 
 

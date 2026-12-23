@@ -14,6 +14,7 @@
 
 استثناء واحد من الشرط 7 (قرار المالك D14، 2026-12-23): نصوص أم القرى المذكورة في GAZETTE_WITH_WARNING. الجريدة لا تذكر
 الحالة الحالية، فتُعتمد بطريقة auto_gazette وتبقى حالتها «غير متحقق منها»، ويظهر مع كل استخدام لها GAZETTE_LABEL.
+وبالطريقة نفسها النسخ الموحدة من الوزارة المختصة المذكورة في CONSOLIDATED_WITH_WARNING (auto_consolidated).
 
 ما لا يجتاز يبقى «قيد المراجعة» مع سبب مكتوب. المعتمِد يُسجَّل حساب نظام غير قابل للدخول اسمه
 «الاعتماد الآلي (دون مراجعة بشرية)»، ولا يُسجَّل أبداً اعتماد آلي على أنه مراجعة بشرية. وكل استشهاد من وثيقة
@@ -30,6 +31,7 @@ from .db import q1, tx
 from .security import audit
 
 AUTO_LABEL = "اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ"
+CONSOLIDATED_LABEL = "نسخة موحدة نشرتها الوزارة المختصة — لم نتحقق من تعديلات بعد تاريخها ولا من حالتها الحالية، ولم يراجعها محامٍ"
 GAZETTE_LABEL = "النص كما نُشر في أم القرى — لم نتحقق من تعديلاته اللاحقة ولا من حالته الحالية، ولم يراجعه محامٍ"
 SYSTEM_EMAIL = "auto-approval@system.invalid"
 SYSTEM_NAME = "الاعتماد الآلي (دون مراجعة بشرية)"
@@ -51,8 +53,12 @@ _STATUS_WORDS = {
 _STATUS_RE = re.compile(r"(?:الحالة|حالة\s+النظام|حالة\s+النفاذ)\s*[:：\-]?\s*(" + "|".join(sorted(_STATUS_WORDS, key=len, reverse=True)) + r")(?![\u0600-\u06FF])")
 
 
+# طرق اعتماد تُبقي الحالة «تحتاج إلى تحقق» ويظهر معها تنبيه، ونوع الجهة المسموح لكل منها
+WARNED_KINDS = {"auto_gazette": "gazette", "auto_consolidated": "regulator"}
+
+
 def label(mode: str) -> str:
-    return {"auto_official": AUTO_LABEL, "auto_gazette": GAZETTE_LABEL}.get(mode, "اعتمده مراجع بشري")
+    return {"auto_official": AUTO_LABEL, "auto_gazette": GAZETTE_LABEL, "auto_consolidated": CONSOLIDATED_LABEL}.get(mode, "اعتمده مراجع بشري")
 
 
 def enabled() -> bool:
@@ -88,7 +94,7 @@ def quality_checks(text: str, doc_class: str, method: str, extract_error: str | 
     ratio = ar / len(letters) if letters else 0.0
     bad = text.count("\ufffd") + sum(1 for ch in text if unicodedata.category(ch) == "Co")
     arts = [a for a in arabic.split_articles(text) if a["article_no"] > 0]
-    nums = [a["article_no"] for a in arts]
+    nums = [a["article_no"] for a in arts if not a["label"].endswith("مكرر")]
     checks = {
         "extraction_ok": (not extract_error, extract_error or "استخراج بلا خطأ"),
         "not_ocr": (method not in ("ocr", "manual"), f"طريقة الاستخراج: {method}"),
@@ -108,7 +114,7 @@ def quality_checks(text: str, doc_class: str, method: str, extract_error: str | 
 
 def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, method: str,
              extract_error: str | None, fetched_sha256: str, blockers: list[str] | None = None,
-             gazette_warning: bool = False) -> dict:
+             warned_mode: str | None = None) -> dict:
     """يقرر الاعتماد الآلي لإصدار جُمع للتو، وينفذه إن اجتاز كل الشروط. يعيد {approved, reasons, checks, status}."""
     d = q1("SELECT id, is_demo, doc_class, official_url, legal_status, effective_at FROM documents WHERE id=?", (doc_id,))
     v = q1("SELECT id, review_status, original_sha256, full_text FROM document_versions WHERE id=?", (version_id,))
@@ -136,8 +142,8 @@ def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, meth
         reasons.append(f"لم يبدأ العمل به بعد: يبدأ في {d['effective_at']} بحسب نصه وتاريخ نشره")
     if status == "repealed":
         reasons.append("الصفحة الرسمية تذكر أن الوثيقة ملغاة")
-    elif status is None and evidence == STATUS_ABSENT and gazette_warning and source.get("source_kind") == "gazette":
-        mode = "auto_gazette"
+    elif status is None and evidence == STATUS_ABSENT and warned_mode and WARNED_KINDS.get(warned_mode) == source.get("source_kind"):
+        mode = warned_mode
     elif status not in ("in_force", "amended"):
         reasons.append(f"لم تُقرأ حالة النفاذ من الصفحة الرسمية ({evidence})")
 
@@ -168,7 +174,7 @@ def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, meth
                      VALUES (?,?,?,?,?,1,?,?)""",
                   (doc_id, version_id, sys_id, ts, d["official_url"], status,
                    "تحقق آلي: النص والحالة مأخوذان من الصفحة الرسمية نفسها لحظة التنزيل. لم يراجعه إنسان." if status else
-                   "تحقق آلي: النص مأخوذ من صفحة أم القرى لحظة التنزيل. لم يُتحقق من حالته الحالية ولا من تعديلاته، ولم يراجعه إنسان."))
+                   "تحقق آلي: النص مأخوذ من الموقع الرسمي لحظة التنزيل. لم يُتحقق من حالته الحالية ولا من تعديلاته، ولم يراجعه إنسان."))
     audit(None, "library.auto_approve", f"document:{doc_id}", f"version={version_id} mode={mode} status={status} sha={fetched_sha256[:16]}")
     library._INDEX.invalidate()
     return {"approved": True, "reasons": [], "checks": checks, "status": status}

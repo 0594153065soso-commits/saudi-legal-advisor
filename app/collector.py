@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 from . import auto_approval, legal_registry as reg
-from . import library
+from . import library, pdf_layout
 from .db import q, q1, rows, tx
 
 USER_AGENT = "SaudiLegalAdvisorCollector/0.1 (+official-sources-indexing; respects robots.txt)"
@@ -261,6 +261,8 @@ def extract(mime: str, filename: str, data: bytes) -> tuple[str, str, str | None
             return t, "html", None if t else "صفحة بلا نص قابل للاستخراج"
         if mime in ("application/pdf", "text/plain") or mime.endswith("document"):
             filesvc.sniff(filename, data)
+            if mime == "application/pdf" and (t := pdf_layout.extract(data)):
+                return t, "pdf-layout", None
             t, method = filesvc.extract_text(mime, data)
             if not t:
                 return "", "ocr-required", "ملف مصور يحتاج OCR (محرك OCR العربي قرار مفتوح D4)"
@@ -306,7 +308,7 @@ def fetch_target(target_id: int, fetch: Fetcher | None = None, run_id: str | Non
     run_id = run_id or new_run_id()
     res = _fetch_target(target_id, fetch, run_id, acquired_via)
     t = q1("SELECT title, official_url FROM collection_targets WHERE id=?", (target_id,))
-    alt = reg.UQN_DISCOVERED.get(t["title"])
+    alt = reg.MINISTRY_COPIES.get(t["title"]) or reg.UQN_DISCOVERED.get(t["title"])
     if res["status"] == "failed" and alt and t["official_url"] in reg.BOE_DISCOVERED.values():
         res = _fetch_target(target_id, fetch, run_id, acquired_via, url=alt)
     return res
@@ -370,7 +372,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
         text = gazette["text"]
     meta = {
         "title": gazette["title"] if gazette else t["title"],
-        "status_evidence": gazette and gazette_evidence(gazette),
+        "status_evidence": gazette_evidence(gazette) if gazette else reg.CONSOLIDATED_WITH_WARNING.get(url),
         "doc_type": t["expected_doc_type"],
         "issuer": "لم تُحدد — يحددها المراجع من نص الوثيقة", "source_id": src["id"],
         "domain_code": q1("SELECT case_domain_code FROM legal_sectors WHERE code=?", (t["sector_code"],))["case_domain_code"],
@@ -391,10 +393,13 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     # قرار المالك D1: اعتماد آلي من المصدر الرسمي بشروط صارمة، وإلا يبقى قيد المراجعة مع السبب
     amendment = reg.KNOWN_LATER_AMENDMENTS.get(url)
     auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest,
-                                  blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette),
-                                  gazette_warning=bool(gazette and gazette["starts_about"]) and url in reg.GAZETTE_WITH_WARNING)
+                                  blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette)
+                                  + (["ملف PDF يحتاج مستخرج التخطيط (requirements-collect.txt)؛ المستخرج العام يعكس حروفه"]
+                                     if url in reg.CONSOLIDATED_WITH_WARNING and method != "pdf-layout" else []),
+                                  warned_mode="auto_gazette" if gazette and gazette["starts_about"] and url in reg.GAZETTE_WITH_WARNING
+                                  else "auto_consolidated" if url in reg.CONSOLIDATED_WITH_WARNING else None)
     with tx() as c:
-        res = f"معتمدة آلياً ({auto['status'] or auto_approval.GAZETTE_LABEL})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
+        res = f"معتمدة آلياً ({auto['status'] or 'مع تنبيه: حالته الحالية غير متحقق منها'})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
         c.execute("UPDATE collection_targets SET auto_result=? WHERE id=?", (res[:1000], target_id))
     _log(run_id, "auto_approval", url, "approved" if auto["approved"] else "pending", source_id=src["id"], target_id=target_id,
          detail="؛ ".join(auto["reasons"]) or auto_approval.AUTO_LABEL)
@@ -474,8 +479,8 @@ def status_report() -> dict:
         "official_with_original": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id
                                         WHERE {official} AND v.original_sha256 IS NOT NULL"""),
         "official_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved}"),
-        "official_auto_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_official','auto_gazette')"),
-        "official_auto_gazette_warned": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode='auto_gazette'"),
+        "official_auto_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated')"),
+        "official_auto_warned": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_gazette','auto_consolidated')"),
         "official_pending_auto_rejected": n("SELECT COUNT(*) n FROM collection_targets WHERE auto_result LIKE 'قيد المراجعة%'"),
         "acquired_via_bundle": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND d.acquired_via='bundle'"),
         "official_pending_review": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id
