@@ -43,10 +43,15 @@ def test_registry_seeded_and_idempotent(client):
     assert q1("SELECT COUNT(*) n FROM legal_sectors")["n"] == len(reg.SECTORS)
     assert collector.sync_registry() == {"sectors": 0, "sources": 0, "targets": 0, "urls_filled": 0}, "إعادة المزامنة لا تكرر شيئاً"
     assert q1("SELECT COUNT(*) n FROM sources")["n"] == n_sources
-    # لا رابط مخمَّن: الروابط المعروفة هي ما ورد نصاً في ملف التأسيس وما اكتُشف ببحث مقيد بنطاق هيئة الخبراء
-    urls = {r["official_url"] for r in q("SELECT official_url FROM collection_targets WHERE official_url IS NOT NULL AND origin!='test'")}
-    assert urls == {reg.URL_ETRANS, reg.URL_ECOM, reg.URL_PDPL, "https://dgp.sdaia.gov.sa/wps/portal/pdp/knowledgecenter/details/GPDPL"} | set(reg.BOE_DISCOVERED.values()) \
-        | {t["official_url"] for t in reg.TARGETS if t["official_url"] and t["official_url"].startswith("https://www.uqn.gov.sa/")}
+    # لا رابط مخمَّن: كل رابط من هيئة الخبراء مصدره ملف التأسيس أو بحث مقيد بنطاقها أو فهرسها، وكل رابط آخر على نطاق جهته
+    from urllib.parse import urlparse
+    known = {reg.URL_ETRANS, reg.URL_ECOM, reg.URL_PDPL, *reg.BOE_DISCOVERED.values(),
+             *(f"{reg._BOE}{guid}/1" for laws in reg.CATALOG.values() for _, guid in laws)}
+    for r in q("SELECT official_url u, source_domain d FROM collection_targets WHERE official_url IS NOT NULL AND origin!='test'"):
+        host = urlparse(r["u"]).hostname
+        assert r["u"] in known if host == "laws.boe.gov.sa" else (host == "www.uqn.gov.sa" or host == r["d"] or host.endswith("." + r["d"])), r["u"]
+    used = [t["official_url"] for t in reg.TARGETS if t["official_url"]]
+    assert len(used) == len(set(used)), "رابط واحد لوثيقتين"
     assert all(u.startswith("https://laws.boe.gov.sa/") for u in reg.BOE_DISCOVERED.values())
     assert q1("SELECT COUNT(*) n FROM collection_targets WHERE official_url IS NULL AND status!='url_unknown' AND origin!='test'")["n"] == 0
 

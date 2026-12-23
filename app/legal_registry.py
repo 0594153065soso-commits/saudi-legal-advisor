@@ -32,6 +32,8 @@ DOC_TYPE_TO_CLASS = {
 }
 
 # (code, name_ar, parent, case_domain_code)
+from .boe_catalog import CATALOG
+
 SECTORS = [
     ("state", "تأسيس الدولة والاختصاص", None, None),
     ("judiciary", "القضاء والعدالة والإجراءات", None, None),
@@ -71,6 +73,7 @@ SECTORS = [
 # جهات وردت في الملفين وليست في سجل المصادر القائم (seed.SOURCES). تُضاف بحالة «تحتاج مراجعة».
 # (name_ar, category, allowed_domain, home_url, source_kind)
 EXTRA_SOURCES = [
+    ("هيئة السوق المالية (النطاق الحكومي)", "مالي", "cma.gov.sa", "https://cma.gov.sa", "regulator"),
     ("وزارة الاستثمار", "قطاعي", "misa.gov.sa", "https://misa.gov.sa", "regulator"),
     ("منصة معين (ديوان المظالم)", "قضائي", "bog.gov.sa", "https://www.bog.gov.sa", "platform"),
     ("بوابة حماية البيانات الشخصية (سدايا)", "قطاعي", "dgp.sdaia.gov.sa", "https://dgp.sdaia.gov.sa", "regulator"),
@@ -99,6 +102,7 @@ SOURCE_KIND_BY_DOMAIN = {
 }
 
 BOE = "laws.boe.gov.sa"
+_ZATCA = "https://zatca.gov.sa/ar/RulesRegulations/Taxes/Documents/"
 
 
 def T(title, sector, priority=2, cls="binding_law", doc_type="law", url=None, origin="foundation", domain=BOE):
@@ -172,6 +176,8 @@ BOE_DISCOVERED = {
     "نظام هيئة البيعة": _BOE + "3213c2f6-eaf8-45dc-8f8c-a9a700f167ee/1",
     "نظام مجلس الوزراء": _BOE + "93e87aa7-f344-4711-b97c-a9a700f1662b/1",
     "نظام الاستثمار التعديني": _BOE + "9560f620-e77e-476c-b9ea-abdd00b87480/1",
+    "نظام مكافحة التزوير": _BOE + "c1878d16-7ce0-4710-993b-a9a700f17ac5/1",  # النظام الجزائي لجرائم التزوير 1435هـ، ألغى نظام 1380هـ
+    "نظام نزع ملكية العقارات للمنفعة العامة ووضع اليد المؤقت على العقار": _BOE + "3c547223-8703-41cf-a850-b35c00d3ab9a/1",  # للمصلحة العامة، 1447هـ
     # من فهرس الهيئة نفسه (2026-12-23)، النسخة السارية وحدها. ستة منها اسمها الرسمي لدى الهيئة أحدث من اسم الهدف
     "نظام مجلس الشورى": _BOE + "b5cf540a-e6ac-426a-b348-a9a700f163de/1",
     "نظام المناطق": _BOE + "93f81644-fbbc-49ca-b33c-a9a700f16701/1",
@@ -271,7 +277,8 @@ TARGETS = [
     T("نظام حماية حقوق المؤلف", "media_ip", 2),
     T("نظام براءات الاختراع والتصميمات التخطيطية للدارات المتكاملة والأصناف النباتية والنماذج الصناعية", "consumer", 3),
     # العمل
-    T("نظام العمل", "labor", 1), T("اللائحة التنفيذية لنظام العمل", "labor", 1, "regulation", "exec_reg"),
+    T("نظام العمل", "labor", 1), T("اللائحة التنفيذية لنظام العمل", "labor", 1, "regulation", "exec_reg", domain="hrsd.gov.sa",
+      url="https://www.hrsd.gov.sa/sites/default/files/2025-04/%D8%A7%D9%84%D9%84%D8%A7%D8%A6%D8%AD%D8%A9%20%D8%A7%D9%84%D8%AA%D9%86%D9%81%D9%8A%D8%B0%D9%8A%D8%A9%20%D9%84%D9%86%D8%B8%D8%A7%D9%85%20%D8%A7%D9%84%D8%B9%D9%85%D9%84%20%D9%88%D9%85%D9%84%D8%AD%D9%82%D8%A7%D8%AA%D9%87%D8%A7.pdf"),
     T("نظام التأمينات الاجتماعية", "labor", 1), T("نظام التأمين ضد التعطل عن العمل", "labor", 2, origin="prompt"),
     T("نظام العمل التطوعي", "labor", 4), T("لائحة العمالة المنزلية ومن في حكمهم", "labor", 2, "regulation", "org_reg"),
     T("أدلة وسياسات وزارة الموارد البشرية المنشورة (حماية الأجور، العمل المرن، العمل عن بعد، التسوية الودية)", "labor", 2, "service_guide", "guide", origin="prompt", domain="hrsd.gov.sa"),
@@ -279,9 +286,9 @@ TARGETS = [
     T("نظام الخدمة المدنية", "public_service", 2), T("نظام الانضباط الوظيفي", "public_service", 3),
     T("نظام مكافحة الرشوة", "criminal", 2),
     # الضرائب والزكاة والجمارك
-    T("نظام ضريبة القيمة المضافة", "tax", 2), T("اللائحة التنفيذية لنظام ضريبة القيمة المضافة", "tax", 2, "regulation", "exec_reg"),
-    T("نظام ضريبة الدخل", "tax", 3), T("الضريبة الانتقائية (النظام أو الاتفاقية ولوائحها)", "tax", 3),
-    T("اللائحة التنفيذية لضريبة التصرفات العقارية", "tax", 2, "regulation", "exec_reg"),
+    T("نظام ضريبة القيمة المضافة", "tax", 2), T("اللائحة التنفيذية لنظام ضريبة القيمة المضافة", "tax", 2, "regulation", "exec_reg", url=_ZATCA + "Implmenting%20Regulations%20of%20the%20VAT%20Law.pdf", domain="zatca.gov.sa"),
+    T("نظام ضريبة الدخل", "tax", 3), T("الضريبة الانتقائية (النظام أو الاتفاقية ولوائحها)", "tax", 3, "regulation", "exec_reg", url=_ZATCA + "%D8%A7%D9%84%D9%84%D8%A7%D8%A6%D8%AD%D8%A9%20%D8%A7%D9%84%D8%AA%D9%86%D9%81%D9%8A%D8%B0%D9%8A%D8%A9%20%D9%84%D9%84%D8%B6%D8%B1%D9%8A%D8%A8%D8%A9%20%D8%A7%D9%84%D8%A7%D9%86%D8%AA%D9%82%D8%A7%D8%A6%D9%8A%D8%A9.pdf", domain="zatca.gov.sa"),
+    T("اللائحة التنفيذية لضريبة التصرفات العقارية", "tax", 2, "regulation", "exec_reg", url=_ZATCA + "New%20Rett%20Regulation.pdf", domain="zatca.gov.sa"),
     T("نظام الجمارك الموحد ولائحته", "tax", 3), T("اللائحة التنفيذية لجباية الزكاة", "tax", 3, "regulation", "exec_reg"),
     T("ضوابط ومتطلبات الفوترة الإلكترونية", "tax", 3, "regulation", "rule", origin="prompt", domain="zatca.gov.sa"),
     # المال والمصارف والتأمين
@@ -300,10 +307,10 @@ TARGETS = [
     T("اللائحة التنفيذية لنظام حماية البيانات الشخصية", "data_ai", 1, "regulation", "exec_reg"),
     T("لائحة نقل البيانات الشخصية خارج المملكة", "data_ai", 2, "regulation", "exec_reg"),
     T("دليل نظام حماية البيانات الشخصية (سدايا)", "data_ai", 2, "service_guide", "guide", url="https://dgp.sdaia.gov.sa/wps/portal/pdp/knowledgecenter/details/GPDPL", domain="dgp.sdaia.gov.sa"),
-    T("سياسات حوكمة البيانات الوطنية وتصنيفها", "data_ai", 3, "admin_policy", "rule", domain="sdaia.gov.sa"),
-    T("مبادئ أخلاقيات الذكاء الاصطناعي", "data_ai", 3, "admin_policy", "guide", domain="sdaia.gov.sa"),
+    T("سياسات حوكمة البيانات الوطنية وتصنيفها", "data_ai", 3, "admin_policy", "rule", url="https://sdaia.gov.sa/ndmo/Files/PoliciesAr.pdf", domain="sdaia.gov.sa"),
+    T("مبادئ أخلاقيات الذكاء الاصطناعي", "data_ai", 3, "admin_policy", "guide", url="https://sdaia.gov.sa/ar/SDAIA/about/Documents/ai-principles.pdf", domain="sdaia.gov.sa"),
     # الأمن السيبراني والتقنية
-    T("الضوابط الأساسية للأمن السيبراني", "cyber_tech", 3, "regulation", "rule", domain="nca.gov.sa"),
+    T("الضوابط الأساسية للأمن السيبراني", "cyber_tech", 3, "regulation", "rule", url="https://cdn.nca.gov.sa/api/files/public/upload/e4c81aa9-a609-4823-abab-347283e29731_ECC-2-2024-AR-19092024-.pdf", domain="nca.gov.sa"),
     T("نظام الاتصالات وتقنية المعلومات", "cyber_tech", 3, origin="prompt"),
     # الصحة
     T("نظام مزاولة المهن الصحية", "health", 2), T("نظام المؤسسات الصحية الخاصة", "health", 3),
@@ -458,6 +465,19 @@ GAZETTE_START_UNREAD = {
     "https://www.uqn.gov.sa/decisions-and-regulations/4000948",  # اللائحة التنفيذية لنظام جمع التبرعات
 }
 GAZETTE_WITH_WARNING |= GAZETTE_START_UNREAD
+
+# وثائق محددة من مواقع الجهات نفسها (روابط من بحث مقيد بنطاق الجهة، 2026-12-23)
+_IA = "https://www.ia.gov.sa/Regulations/"
+TARGETS += [
+    T("الوثيقة الموحدة للتأمين الإلزامي على المركبات", "traffic", 1, "regulation", "rule", domain="ia.gov.sa",
+      url=_IA + "%D8%A7%D9%84%D9%88%D8%AB%D9%8A%D9%82%D8%A9%20%D8%A7%D9%84%D9%85%D9%88%D8%AD%D8%AF%D8%A9%20%D9%84%D9%84%D8%AA%D8%A3%D9%85%D9%8A%D9%86%20%D8%A7%D9%84%D8%A5%D9%84%D8%B2%D8%A7%D9%85%D9%8A%20%D8%B9%D9%84%D9%89%20%D8%A7%D9%84%D9%85%D8%B1%D9%83%D8%A8%D8%A7%D8%AA.pdf"),
+    T("قواعد التأمين الشامل على المركبات", "traffic", 2, "regulation", "rule", domain="ia.gov.sa",
+      url=_IA + "%D9%82%D9%88%D8%A7%D8%B9%D8%AF%20%D8%A7%D9%84%D8%AA%D8%A7%D9%85%D9%8A%D9%86%20%D8%A7%D9%84%D8%B4%D8%A7%D9%85%D9%84%20%D9%84%D9%84%D9%85%D8%B1%D9%83%D8%A8%D8%A7%D8%AA.pdf"),
+    T("لائحة سلوكيات السوق", "finance", 3, "regulation", "exec_reg", domain="cma.gov.sa",
+      url="https://cma.gov.sa/RulesRegulations/Regulations/Documents/Market_Conduct_Regulations_Ar.pdf"),
+]
+TARGETS += [T(_title, _sector, 3, *(("binding_law", "law") if _title.startswith(("نظام", "النظام", "القانون", "قانون")) else ("regulation", "exec_reg")),
+              url=f"{_BOE}{_guid}/1", origin="boe_index") for _sector, _laws in CATALOG.items() for _title, _guid in _laws]
 
 for _t in TARGETS:
     if _t["title"] in BOE_DISCOVERED and _t["source_domain"] == BOE and not _t["official_url"]:
