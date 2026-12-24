@@ -29,9 +29,9 @@ PERMISSIONS: dict[str, set[str]] = {
     "lawyer": {"library.read", "case.own", "report.own", "file.upload", "compare.use", "analysis.annotate"},
     "company": {"library.read", "case.own", "report.own", "file.upload", "compare.use", "org.library"},
     "content_manager": {"library.read", "content.edit", "sources.manage", "judgments.manage"},
-    "reviewer": {"library.read", "content.edit", "content.approve", "judgments.manage", "citations.review"},
+    "reviewer": {"library.read", "content.edit", "content.approve", "judgments.manage", "citations.review", "explanations.review"},
     "admin": {"library.read", "content.edit", "content.approve", "sources.manage", "judgments.manage",
-              "citations.review", "users.manage", "plans.manage", "audit.read"},
+              "citations.review", "explanations.review", "users.manage", "plans.manage", "audit.read"},
 }
 
 
@@ -63,10 +63,40 @@ def validate_password_strength(pw: str) -> str | None:
     return None
 
 
+# ---------- التحقق بخطوتين TOTP (RFC 6238) دون مكتبات خارجية ----------
+STAFF_ROLES = {"content_manager", "reviewer", "admin"}
+END_USER_PERMS = {"library.read", "case.own", "report.own", "file.upload", "compare.use", "analysis.annotate", "org.library"}
+
+
+def totp_new_secret() -> str:
+    return base64.b32encode(os.urandom(20)).decode().rstrip("=")
+
+
+def totp_code(secret: str, step: int) -> str:
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, step.to_bytes(8, "big"), hashlib.sha1).digest()
+    off = digest[-1] & 0x0F
+    return f"{(int.from_bytes(digest[off:off + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def totp_verify(secret: str, code: str, last_step: int | None, now: float | None = None) -> int | None:
+    """يعيد الخطوة الزمنية المطابقة (بسماحية ±30 ثانية) أو None. يرفض إعادة استخدام خطوة سبق استخدامها."""
+    code = (code or "").strip().replace(" ", "")
+    if not (len(code) == 6 and code.isdigit()):
+        return None
+    cur = int((now if now is not None else time.time()) // 30)
+    for st in (cur - 1, cur, cur + 1):
+        if last_step is not None and st <= last_step:
+            continue
+        if hmac.compare_digest(totp_code(secret, st), code):
+            return st
+    return None
+
+
 # ---------- الرموز JWT ----------
-def make_token(user_id: int, role: str) -> str:
+def make_token(user_id: int, role: str, mfa: bool = False) -> str:
     now = datetime.now(timezone.utc)
-    payload = {"sub": str(user_id), "role": role, "iat": now, "exp": now + timedelta(hours=12)}
+    payload = {"sub": str(user_id), "role": role, "mfa": bool(mfa), "iat": now, "exp": now + timedelta(hours=12)}
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
@@ -82,10 +112,12 @@ def optional_user(request: Request) -> dict | None:
         data = _decode(auth[7:])
     except jwt.PyJWTError:
         raise HTTPException(401, "انتهت الجلسة أو الرمز غير صالح. سجّل الدخول مرة أخرى.")
-    row = q1("SELECT id, email, display_name, role, org_id, plan_code, is_active FROM users WHERE id=?", (int(data["sub"]),))
+    row = q1("SELECT id, email, display_name, role, org_id, plan_code, is_active, mfa_enabled FROM users WHERE id=?", (int(data["sub"]),))
     if not row or not row["is_active"]:
         raise HTTPException(401, "الحساب غير موجود أو معطّل")
-    return dict(row)
+    u = dict(row)
+    u["_mfa_session"] = bool(data.get("mfa"))
+    return u
 
 
 def current_user(user: dict | None = Depends(optional_user)) -> dict:
@@ -98,6 +130,8 @@ def require(perm: str):
     def dep(user: dict = Depends(current_user)) -> dict:
         if not has_perm(user["role"], perm):
             raise HTTPException(403, "ليست لديك صلاحية لهذا الإجراء")
+        if settings.require_mfa_for_staff and perm not in END_USER_PERMS and user["role"] in STAFF_ROLES and not (user.get("_mfa_session") and user.get("mfa_enabled")):
+            raise HTTPException(403, "فعّل التحقق بخطوتين وسجّل الدخول به قبل استخدام صلاحيات الإدارة (الإعدادات ← التحقق بخطوتين)")
         return user
     return dep
 
@@ -111,11 +145,27 @@ def audit(actor_id: int | None, action: str, target: str, details: str = ""):
 _hits: dict[str, deque] = defaultdict(deque)
 
 
+def _db_hit(key: str, now: float) -> int:
+    """عداد نافذة دقيقة مشترك بين العمليات (SQLite). يعيد عدد الطلبات في النافذة الحالية بعد احتساب هذا الطلب."""
+    window = int(now // 60)
+    with tx() as c:
+        c.execute("INSERT INTO rate_limit_hits(key, window_start, hits) VALUES (?,?,1) "
+                  "ON CONFLICT(key, window_start) DO UPDATE SET hits=hits+1", (key, window))
+        n = c.execute("SELECT hits FROM rate_limit_hits WHERE key=? AND window_start=?", (key, window)).fetchone()[0]
+        if window % 10 == 0:
+            c.execute("DELETE FROM rate_limit_hits WHERE window_start < ?", (window - 2,))
+    return n
+
+
 def rate_limit(request: Request):
     parts = request.url.path.strip("/").split("/")
     group = parts[1] if len(parts) > 1 else parts[0]
     key = (request.client.host if request.client else "x") + ":" + group
     now = time.time()
+    if settings.rate_limit_backend == "db":
+        if _db_hit(key, now) > settings.rate_limit_per_minute:
+            raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
+        return
     dq = _hits[key]
     while dq and now - dq[0] > 60:
         dq.popleft()
@@ -126,6 +176,11 @@ def rate_limit(request: Request):
 
 def reset_rate_limits():
     _hits.clear()
+    try:
+        with tx() as c:
+            c.execute("DELETE FROM rate_limit_hits")
+    except Exception:  # noqa: BLE001 — قبل تطبيق الترحيل
+        pass
 
 
 # ---------- تشفير الملفات أثناء التخزين ----------

@@ -68,6 +68,12 @@ function statusBadge(code, label) {
   const cls = code === "in_force" ? "ok" : code === "unverified" || code === "amended" ? "warn" : code === "draft" || code === "repealed" ? "bad" : "";
   return h("span", { class: "badge " + cls }, label || code);
 }
+const autoBadge = (mode) => (mode === "auto_official" ? h("span", { class: "badge", title: "أُخذ النص آلياً من الجهة الحكومية الرسمية واجتاز فحوصاً آلية، ولم يراجعه محامٍ" }, "اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ") : null);
+const STATUS_WARNINGS = {
+  auto_gazette: "النص كما نُشر في أم القرى — لم نتحقق من تعديلاته اللاحقة ولا من حالته الحالية، ولم يراجعه محامٍ",
+  auto_consolidated: "نسخة نشرتها الجهة المختصة في موقعها — لم نتحقق من تعديلات بعد تاريخها ولا من حالتها الحالية، ولم يراجعها محامٍ",
+};
+const approvalBadge = (mode) => (STATUS_WARNINGS[mode] ? h("span", { class: "badge warn" }, STATUS_WARNINGS[mode]) : autoBadge(mode));
 const demoBadge = (isDemo) => (isDemo ? h("span", { class: "badge warn", title: "نص مصاغ للتجربة وليس نصاً رسمياً" }, "بيانات تجريبية") : null);
 
 function logout(redirect = true) {
@@ -143,11 +149,16 @@ function pageLogin(isRegister) {
   const pw = h("input", { type: "password", id: "pw", autocomplete: isRegister ? "new-password" : "current-password", required: true });
   const name = h("input", { type: "text", id: "name", autocomplete: "name" });
   const terms = h("input", { type: "checkbox", id: "terms" });
+  const mfa = h("input", { type: "text", id: "mfa", autocomplete: "one-time-code", maxlength: "11", dir: "ltr" });
+  const mfaWrap = h("div", { hidden: true }, h("label", { for: "mfa" }, "رمز التحقق", h("span", { class: "hint" }, "6 أرقام من تطبيق المصادقة، أو رمز استرداد بصيغة xxxxx-xxxxx")), mfa);
   const form = h("form", { class: "card", style: "max-width:460px", onsubmit: async (e) => {
     e.preventDefault(); err.replaceChildren();
     try {
       const body = isRegister ? { email: email.value, password: pw.value, display_name: name.value, accept_terms: terms.checked } : { email: email.value, password: pw.value };
+      if (!isRegister && !mfaWrap.hidden && mfa.value) body.mfa_code = mfa.value.trim();
       const r = await api(isRegister ? "/auth/register" : "/auth/login", { body });
+      if (r.mfa_required) { mfaWrap.hidden = false; mfa.focus(); err.replaceChildren(h("div", { class: "notice" }, r.message)); return; }
+      if (r.mfa_setup_required) sessionStorage.setItem("sla_next", "#/settings");
       state.token = r.token; localStorage.setItem("sla_token", r.token); await loadMe();
       const next = sessionStorage.getItem("sla_next"); sessionStorage.removeItem("sla_next");
       location.hash = next || "#/dashboard";
@@ -156,7 +167,7 @@ function pageLogin(isRegister) {
     h("h1", {}, isRegister ? "إنشاء حساب" : "تسجيل الدخول"),
     isRegister ? [h("label", { for: "name" }, "الاسم الذي نناديك به"), name] : null,
     h("label", { for: "email" }, "البريد الإلكتروني"), email,
-    h("label", { for: "pw" }, "كلمة المرور", isRegister ? h("span", { class: "hint" }, "10 أحرف على الأقل، حروف وأرقام") : null), pw,
+    h("label", { for: "pw" }, "كلمة المرور", isRegister ? h("span", { class: "hint" }, "10 أحرف على الأقل، حروف وأرقام") : null), pw, isRegister ? null : mfaWrap,
     isRegister ? h("label", { class: "check" }, terms, h("span", {}, "أوافق على الشروط وسياسة الخصوصية، وأفهم أن المنصة تقدم معلومات عامة وليست استشارة قانونية.")) : null,
     err, h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn" }, isRegister ? "إنشاء الحساب" : "دخول"),
       isRegister ? h("a", { href: "#/login" }, "لديك حساب؟ سجّل الدخول") : h("a", { href: "#/register" }, "ليس لديك حساب؟ أنشئ حساباً")),
@@ -325,7 +336,7 @@ async function pageCase(id) {
       h("button", { class: "btn", onclick: async () => { await api(`/files/${fid}/confirm`, { body: { text: ta.value } }); toast("تم تأكيد النص"); pageCase(id); } }, "أكّد النص"),
       h("h3", {}, "بنود تحتاج انتباهاً"),
       fl.flags.length ? h("ul", {}, fl.flags.map((x) => h("li", {}, h("strong", {}, x.title, ": "), x.reason, h("blockquote", { class: "small" }, x.clause),
-        x.related.length ? h("div", { class: "small" }, "نصوص ذات صلة: ", x.related.map((r) => [h("a", { href: `#/doc/${r.document_id}?article=${r.article_id}` }, `${r.title} — ${r.label}`), " "])) : null,
+        x.related.length ? h("div", { class: "small" }, "نصوص ذات صلة: ", x.related.map((r) => [h("a", { href: `#/doc/${r.document_id}?article=${r.article_id}` }, `${r.title} — ${r.label}`), " ", approvalBadge(r.approval_mode), " "])) : null,
         h("div", { class: "small muted" }, x.note)))) : h("p", { class: "muted" }, "لم تُرصد بنود تحتاج تنبيهاً آلياً."),
     ));
   }
@@ -392,6 +403,8 @@ function citeRef(ct) {
   return h("a", { class: "ref", href: `#/doc/${ct.document_id}?article=${ct.article_id}&version=${ct.version_id}` }, `[${ct.document_title} — ${ct.article_label}]`);
 }
 
+const EXPL_STATUS_AR = { relevance: "ملاحظة صلة", pending_review: "بانتظار مراجعة مختص", human_reviewed: "راجعه مختص", human_rejected: "رفضه المراجع", rejected_auto: "لم يجتز الفحص الآلي" };
+
 function analysisView(res, opts = {}) {
   const S = (letter, title, ...body) => h("section", { class: "section card" }, h("h2", {}, h("span", { class: "letter" }, letter + "."), title), ...body);
   const list = (items, empty = "لا يوجد") => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x))) : h("p", { class: "muted" }, empty));
@@ -414,9 +427,11 @@ function analysisView(res, opts = {}) {
   };
   const out = [];
   if (res.demo_data_used) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), "هذا التحليل استند إلى «بيانات تجريبية» مصاغة لاختبار المنصة، وليست نصوصاً نظامية رسمية. لا تعتمد عليها في أي قرار."));
+  if (res.unverified_status_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.unverified_status_notice));
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
   if (res.external_ai_notice) out.push(h("div", { class: "notice" }, res.external_ai_notice));
   if (res.fallback_notice) out.push(h("div", { class: "notice warn" }, res.fallback_notice));
+  if (res.quota_notice) out.push(h("div", { class: "notice warn" }, res.quota_notice));
   if (res.facts && res.facts.pending_documents && res.facts.pending_documents.length) out.push(h("div", { class: "notice warn" }, "مستندات لم تُستخدم لأن نصها غير مؤكد: ", res.facts.pending_documents.join("، ")));
   if (res.prediction_notice) out.push(h("div", { class: "notice" }, res.prediction_notice));
   if (res.injection_notice) out.push(h("div", { class: "notice warn" }, res.injection_notice));
@@ -440,11 +455,12 @@ function analysisView(res, opts = {}) {
         h("h3", {}, "نقاط القوة"), res.strengths.length ? h("ul", {}, res.strengths.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد"),
         h("h3", {}, "نقاط الضعف والمخاطر"), res.weaknesses.length ? h("ul", {}, res.weaknesses.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد")),
       S("ز", "النصوص النظامية", res.legal_texts.map((lt) => h("div", { class: "cite" },
-        h("div", { class: "row" }, h("strong", {}, lt.document_title, " — ", lt.article_label), statusBadge(lt.legal_status, lt.legal_status_ar), demoBadge(lt.is_demo),
+        h("div", { class: "row" }, h("strong", {}, lt.document_title, " — ", lt.article_label), statusBadge(lt.legal_status, lt.legal_status_ar), demoBadge(lt.is_demo), approvalBadge(lt.approval_mode),
           h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no)),
         h("p", { class: "small" }, h("strong", {}, "النص يقول:")),
         h("blockquote", {}, "«", lt.quote, "»"),
-        h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")")),
+        h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")"),
+          lt.explanation_status ? [" ", h("span", { class: lt.explanation_status === "human_reviewed" ? "badge ok" : "badge" }, EXPL_STATUS_AR[lt.explanation_status] || "")] : null),
         h("p", { class: "small muted" }, "آخر تحقق من المصدر الرسمي: ", lt.last_verified_at ? fmtDate(lt.last_verified_at) : "لم يُتحقق بعد", " · آخر مراجعة داخلية: ", fmtDate(lt.last_internal_review_at)),
         h("div", { class: "row small" }, h("a", { href: `#/doc/${lt.document_id}?article=${lt.article_id}&version=${lt.version_id}` }, "افتح المادة في الوثيقة"),
           lt.official_url ? h("a", { href: lt.official_url, target: "_blank", rel: "noopener noreferrer" }, "المصدر الرسمي") : h("span", { class: "muted" }, "لا يوجد رابط رسمي مسجل"),
@@ -462,9 +478,11 @@ function analysisView(res, opts = {}) {
         o.authorities && o.authorities.length ? h("div", { class: "small" }, "جهات ذات صلة: ", o.authorities.map((a) => [h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, a.name_ar), " "])) : null,
         h("div", { class: "small muted" }, o.note))))),
       S("ي", "الخطوات العملية التالية", list(res.next_steps)),
-      S("ك", "ما الذي لا نعرفه؟", h("p", { class: "muted small" }, "هذه النقاط قد تغير التقييم إذا اتضحت."), list(res.unknowns, "—")),
+      S("ك", "ما الذي لا نعرفه؟", h("p", { class: "muted small" }, "هذه النقاط قد تغير التقييم إذا اتضحت."),
+        res.unknowns_detail ? (res.unknowns_detail.length ? h("ul", {}, res.unknowns_detail.map((u) => h("li", {}, u.text, u.impact ? h("div", { class: "small muted" }, "أثرها: ", u.impact) : null))) : h("p", { class: "muted" }, "—")) : list(res.unknowns, "—")),
     );
   }
+  if (res.auto_approval_notice) out.push(h("div", { class: "notice" }, res.auto_approval_notice));
   out.push(S("ل", "تنبيه", h("p", {}, res.disclaimer)));
   out.push(h("p", { class: "muted small" }, "النموذج المستخدم: ", res.model, res.rejected_citations && res.rejected_citations.length ? ` · استُبعد ${res.rejected_citations.length} استشهاد لم يجتز التحقق` : ""));
   return out;
@@ -489,7 +507,8 @@ async function pageAnalysis(id) {
     render(
       h("p", { class: "muted small no-print" }, h("a", { href: `#/case/${a.case_id}` }, "العودة للقضية")),
       h("h1", {}, "تقرير تحليل: ", a.title),
-      h("p", { class: "muted small" }, "تاريخ التحليل: ", fmtDate(a.created_at), a.lawyer_approved ? " · معتمد من محامٍ" : ""),
+      h("p", { class: "muted small" }, "تاريخ التحليل: ", fmtDate(a.created_at), " · رقم نسخة التقرير: ", String(a.report_version || 1), " · إصدار المنصة: ", a.app_version || "—", " · تاريخ العرض/الطباعة: ", fmtDate(new Date().toISOString()), a.lawyer_approved ? " · معتمد من محامٍ" : ""),
+      h("p", { class: "muted small" }, "حدود التقرير: معلومات قانونية عامة مبنية على مكتبة المنصة كما كانت وقت التحليل، وليست استشارة قانونية ولا تنبؤاً بحكم. الشروح غير المعتمدة بشرياً لا تظهر فيه."),
       h("p", {}, "بُني هذا التحليل على صفتك: ", h("strong", {}, a.role_label || "غير محددة")),
       a.role_changed_since ? h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "),
         "صفتك في القضية الآن «", a.current_role_label || "غير محددة", "»، وهذا التحليل بُني على صفة مختلفة. لا تعتمد عليه، وأعد التحليل من صفحة القضية.") : null,
@@ -540,7 +559,7 @@ async function pageLibrary() {
     try {
       const docs = await api("/library/documents?" + qs);
       listBox.replaceChildren(docs.length ? h("div", { class: "table-wrap card" }, h("table", {}, h("thead", {}, h("tr", {}, ["العنوان", "النوع", "الجهة", "الحالة", "آخر تحقق"].map((x) => h("th", {}, x)))),
-        h("tbody", {}, docs.map((d) => h("tr", {}, h("td", {}, h("a", { href: `#/doc/${d.id}` }, d.title), " ", demoBadge(d.is_demo)), h("td", {}, d.doc_type_ar), h("td", {}, d.issuer),
+        h("tbody", {}, docs.map((d) => h("tr", {}, h("td", {}, h("a", { href: `#/doc/${d.id}` }, d.title), " ", demoBadge(d.is_demo), approvalBadge(d.approval_mode)), h("td", {}, d.doc_type_ar), h("td", {}, d.issuer),
           h("td", {}, statusBadge(d.legal_status, d.legal_status_ar)), h("td", {}, fmtDate(d.last_verified_at)))))))
         : h("div", { class: "card empty" }, "لا توجد وثائق معتمدة في هذا التصنيف بعد."));
     } catch (e) { listBox.replaceChildren(errorBox(e)); }
@@ -563,8 +582,9 @@ async function pageSearch() {
     try {
       const r = await api("/library/search?" + qs);
       out.replaceChildren(r.results.length ? h("div", {}, r.results.map((x) => h("div", { class: "cite" },
-        h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo)),
-        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text)))) : h("div", { class: "notice warn" }, r.message),
+        h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo), approvalBadge(x.approval_mode)),
+        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text),
+        x.match_reasons && x.match_reasons.length ? h("p", { class: "small muted" }, "سبب الظهور: ", x.match_reasons.join(" · ")) : null))) : h("div", { class: "notice warn" }, r.message),
         state.me ? null : h("p", { class: "muted small" }, "الزوار يرون 5 نتائج. سجّل الدخول لنتائج أكثر."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -577,22 +597,25 @@ async function pageDoc(id, params) {
   try {
     const d = await api(`/library/documents/${id}` + (params.get("version") ? `?version_id=${params.get("version")}` : ""));
     const target = Number(params.get("article"));
+    const hidden = d.articles.filter((a) => a.text.includes("ولم يُدمج تعديلها آلياً")); // app/boe.py: UNMERGED
     const vSel = h("select", { "aria-label": "الإصدار" }, d.versions.map((v) => h("option", { value: v.id, selected: v.id === d.shown_version_id }, `الإصدار ${v.version_no} — ${d.versions.length && v.review_status === "approved" ? "المعتمد الحالي" : v.review_status === "superseded" ? "سابق" : v.review_status} (${fmtDate(v.created_at)})`)));
     vSel.addEventListener("change", () => { location.hash = `#/doc/${id}?version=${vSel.value}`; });
     const diffBox = h("div");
     const prev = d.versions.filter((v) => v.id !== d.shown_version_id);
     render(
       h("p", { class: "muted small" }, h("a", { href: "#/library" }, "المكتبة"), " / ", d.title),
-      h("h1", {}, d.title), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null,
+      h("h1", {}, d.title), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, STATUS_WARNINGS[d.approval_mode] ? h("div", { class: "notice warn" }, STATUS_WARNINGS[d.approval_mode]) : null,
+      hidden.length ? h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), `نص ${hidden.length} من مواد هذه الوثيقة غير معروض لأن تعديلها لم يُدمج آلياً، فلا تعتمد عليها الإجابات: ${hidden.map((a) => a.label.replace("المادة ", "")).join("، ")}. راجعها في الرابط الرسمي.`) : null,
       h("div", { class: "card" }, h("dl", { class: "kv" },
         h("dt", {}, "النوع"), h("dd", {}, d.doc_type_ar), h("dt", {}, "الجهة المصدرة"), h("dd", {}, d.issuer), h("dt", {}, "الرقم"), h("dd", {}, d.doc_number || "—"),
-        h("dt", {}, "الحالة"), h("dd", {}, statusBadge(d.legal_status, d.legal_status_ar), d.status_evidence ? h("span", { class: "small muted" }, " السند: ", d.status_evidence) : null),
+        h("dt", {}, "الحالة"), h("dd", {}, statusBadge(d.legal_status, d.legal_status_ar), approvalBadge(d.approval_mode), d.status_evidence ? h("span", { class: "small muted" }, " السند: ", d.status_evidence) : null),
         h("dt", {}, "تاريخ الإصدار"), h("dd", {}, fmtDate(d.issued_at)), h("dt", {}, "تاريخ النشر"), h("dd", {}, fmtDate(d.published_at)),
         h("dt", {}, "تاريخ النفاذ"), h("dd", {}, fmtDate(d.effective_at)), h("dt", {}, "آخر تعديل"), h("dd", {}, fmtDate(d.amended_at)),
         h("dt", {}, "آخر تحقق من المصدر الرسمي"), h("dd", {}, d.last_verified_at ? fmtDate(d.last_verified_at) : "لم يُتحقق بعد"),
         h("dt", {}, "آخر مراجعة داخلية للنص"), h("dd", {}, fmtDate(d.last_internal_review_at)), h("dt", {}, "الاختصاص"), h("dd", {}, d.jurisdiction),
         h("dt", {}, "المصدر"), h("dd", {}, d.source_name || "—", " ", d.official_url ? h("a", { href: d.official_url, target: "_blank", rel: "noopener noreferrer" }, "الرابط الرسمي") : null),
         h("dt", {}, "المعرف"), h("dd", {}, d.uid), h("dt", {}, "حقوق الاستخدام"), h("dd", {}, d.usage_rights)),
+        d.chain && d.chain.length ? h("div", { class: "notice" }, h("strong", {}, "سلسلة التعديل والإلغاء: "), d.chain.map((c) => [c.relation_ar, " ", h("a", { href: `#/doc/${c.id}` }, c.title), ` (${c.legal_status_ar || c.legal_status}) · `])) : null,
         d.links.length ? h("p", { class: "small" }, "وثائق مرتبطة: ", d.links.map((l) => [h("a", { href: `#/doc/${l.id}` }, l.title), ` (${l.relation}) `])) : null,
         h("div", { class: "row", style: "margin-top:8px" }, vSel,
           prev.length ? h("button", { class: "btn ghost", onclick: async () => {
@@ -722,6 +745,7 @@ async function pageSettings() {
     h("div", { class: "card" }, h("dl", { class: "kv" }, h("dt", {}, "الاسم"), h("dd", {}, me.user.display_name), h("dt", {}, "البريد"), h("dd", {}, me.user.email), h("dt", {}, "الدور"), h("dd", {}, me.user.role_ar), h("dt", {}, "الباقة"), h("dd", {}, me.plan ? me.plan.name_ar : "—"))),
     h("div", { class: "card" }, h("h2", {}, "اهتماماتي (للتنبيهات)"), h("div", { class: "grid" }, boxes),
       h("button", { class: "btn", onclick: async () => { await api("/me/interests", { method: "PUT", body: { domains: boxes.map((b) => b.querySelector("input")).filter((i) => i.checked).map((i) => i.value) } }); toast("حُفظت الاهتمامات"); } }, "حفظ")),
+    mfaCard(me.user, me.mfa_recovery_codes_left),
     h("div", { class: "card" }, h("h2", {}, "بياناتي"),
       h("div", { class: "row" },
         h("button", { class: "btn ghost", onclick: async () => {
@@ -735,16 +759,73 @@ async function pageSettings() {
     h("div", { class: "card" }, h("h2", {}, "حجم الخط"), h("div", { class: "row" }, [14, 16, 18, 20].map((s) => h("button", { class: "chip", onclick: () => { document.documentElement.style.setProperty("--fs", s + "px"); localStorage.setItem("sla_fs", s); } }, s === 16 ? "عادي" : s + "px")))));
 }
 
+function mfaCard(user, codesLeft) {
+  const box = h("div");
+  const setToken = (t) => { state.token = t; localStorage.setItem("sla_token", t); };
+  const code = () => h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", placeholder: "123456" });
+  if (user.mfa_enabled) {
+    const pw = h("input", { type: "password", autocomplete: "current-password", placeholder: "كلمة المرور" }); const c = code();
+    box.append(h("p", {}, h("span", { class: "badge ok" }, "مفعّل"), " يُطلب رمز من تطبيق المصادقة عند كل تسجيل دخول. رموز الاسترداد المتبقية: ", String(codesLeft ?? "—"), ". يمكن إدخال رمز استرداد مكان رمز التطبيق عند الدخول."),
+      h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: async () => {
+        try { const r = await api("/me/mfa/recovery-codes", { body: { password: pw.value, code: c.value.trim() } }); box.append(h("pre", { style: "direction:ltr;user-select:all" }, r.recovery_codes.join("\n")), h("p", { class: "small muted" }, "الرموز السابقة لم تعد صالحة.")); }
+        catch (ex) { box.append(errorBox(ex)); }
+      } }, "توليد رموز استرداد جديدة (أدخل كلمة المرور والرمز أدناه)")),
+      h("div", { class: "row" }, pw, c, h("button", { class: "btn danger", onclick: async () => {
+        try { const r = await api("/me/mfa/disable", { body: { password: pw.value, code: c.value.trim() } }); setToken(r.token); toast("عُطّل التحقق بخطوتين"); pageSettings(); }
+        catch (ex) { box.append(errorBox(ex)); }
+      } }, "تعطيل")));
+  } else {
+    const staff = ["content_manager", "reviewer", "admin"].includes(user.role);
+    box.append(h("p", {}, h("span", { class: "badge warn" }, "غير مفعّل"), staff ? " حسابك إداري: صلاحيات الإدارة تتطلب التحقق بخطوتين في بيئة الإنتاج." : " ننصح بتفعيله لحماية قضاياك ومستنداتك."),
+      h("button", { class: "btn", onclick: async (e) => {
+        try {
+          const r = await api("/me/mfa/setup", { body: {} }); e.target.remove(); const c = code();
+          box.append(h("p", {}, "أضف هذا السر يدوياً في تطبيق المصادقة (مثل Google Authenticator أو Microsoft Authenticator)، ثم أدخل الرمز الظاهر:"),
+            h("code", { style: "direction:ltr;display:block;padding:8px;user-select:all;word-break:break-all" }, r.secret),
+            h("p", { class: "muted small" }, "لا تشارك هذا السر مع أحد. لن يُعرض مرة أخرى بعد التفعيل."),
+            h("div", { class: "row" }, c, h("button", { class: "btn", onclick: async () => {
+              try {
+                const x = await api("/me/mfa/enable", { body: { code: c.value.trim() } }); setToken(x.token); toast(x.message);
+                box.replaceChildren(h("div", { class: "notice" }, h("strong", {}, "رموز الاسترداد (تُعرض مرة واحدة فقط): "), "احفظها في مكان آمن. كل رمز يُستخدم مرة واحدة لتسجيل الدخول إذا فقدت تطبيق المصادقة."),
+                  h("pre", { style: "direction:ltr;user-select:all", "aria-label": "رموز الاسترداد" }, x.recovery_codes.join("\n")),
+                  h("button", { class: "btn", onclick: () => pageSettings() }, "حفظتها، متابعة"));
+              }
+              catch (ex) { box.append(errorBox(ex)); }
+            } }, "تأكيد التفعيل")));
+        } catch (ex) { box.append(errorBox(ex)); }
+      } }, "إعداد التحقق بخطوتين"));
+  }
+  return h("div", { class: "card" }, h("h2", {}, "التحقق بخطوتين"), box);
+}
+
 // ------------------------------------------------------------------ لوحة الإدارة
 async function pageAdmin(tab) {
   if (!requireLogin()) return;
   if (!isStaff()) { render(h("div", { class: "notice bad" }, "هذه الصفحة لفريق إدارة المحتوى فقط.")); return; }
-  const tabs = { stats: "نظرة عامة", queue: "قائمة المراجعة", import: "استيراد وثيقة", docs: "الوثائق", sources: "سجل المصادر", judgments: "الأحكام", citations: "بلاغات الاستشهاد" };
+  const tabs = { stats: "نظرة عامة", library: "حالة المكتبة", collection: "حصر المصادر", queue: "قائمة المراجعة", import: "استيراد وثيقة", docs: "الوثائق", sources: "سجل المصادر", judgments: "الأحكام", citations: "بلاغات الاستشهاد" };
+  if (can("explanations.review")) tabs.explanations = "مراجعة الشروح";
   if (can("users.manage")) Object.assign(tabs, { users: "المستخدمون", plans: "الباقات والأسعار", audit: "سجل التدقيق" });
   const cur = tabs[tab] ? tab : "stats";
   const body = h("div", {}, loading());
   render(h("h1", {}, "لوحة الإدارة"), h("div", { class: "tabs" }, Object.entries(tabs).map(([k, v]) => h("button", { class: k === cur ? "on" : null, onclick: () => (location.hash = `#/admin/${k}`) }, v))), body);
   try { body.replaceChildren(await ADMIN[cur]()); } catch (e) { body.replaceChildren(errorBox(e)); }
+}
+
+const QUALITY_AR = { unknown: "غير مقيّمة", good: "جيدة", needs_review: "تحتاج مراجعة", poor: "ضعيفة" };
+function extractionBox(v) {
+  const sel = h("select", {}, Object.entries(QUALITY_AR).map(([k, l]) => h("option", { value: k, selected: k === v.extraction_quality }, l)));
+  const notes = h("input", { type: "text", placeholder: "ما الذي قارنته بالأصل؟", value: v.extraction_notes || "" });
+  return h("div", { class: "notice" },
+    h("div", { class: "small" }, "الملف الأصلي: ", v.original_filename, " · طريقة الاستخراج: ", v.extraction_method, " · البصمة: ", h("code", { dir: "ltr" }, v.original_sha256.slice(0, 16), "…"),
+      " · جودة الاستخراج: ", h("strong", {}, QUALITY_AR[v.extraction_quality])),
+    h("div", { class: "row small" },
+      h("button", { class: "btn ghost", onclick: async () => {
+        const r = await fetch(`/api/admin/versions/${v.version_id}/original`, { headers: { Authorization: `Bearer ${state.token}` } });
+        if (!r.ok) return toast((await r.json()).detail || "تعذر التنزيل");
+        const url = URL.createObjectURL(await r.blob()); const a = h("a", { href: url, download: v.original_filename }); document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+      } }, "تنزيل الأصل للمقارنة"), sel, notes,
+      h("button", { class: "btn ghost", onclick: async () => { try { await api(`/admin/versions/${v.version_id}/extraction`, { body: { quality: sel.value, notes: notes.value } }); toast("حُفظ التقييم"); pageAdmin("queue"); } catch (e) { toast(e.message); } } }, "حفظ التقييم")),
+    h("p", { class: "small muted" }, "لا يمكن اعتماد نص مستخرج من ملف قبل تقييم جودته بـ«جيدة» بعد مقارنته بالأصل."));
 }
 
 const ACCESS_AR = { official_api: "API رسمي", manual_download: "تنزيل يدوي", rss: "RSS", public_web: "صفحة ويب عامة", manual_entry: "إدخال يدوي", manual: "يدوي" };
@@ -758,12 +839,63 @@ const ADMIN = {
       judgments: "الأحكام", sources: "المصادر المسجلة", sources_active: "مصادر نشطة", users: "المستخدمون", analyses: "التحليلات", unsupported_answers: "إجابات بلا سند كافٍ", open_citation_reports: "بلاغات استشهاد مفتوحة" };
     return h("div", { class: "grid" }, Object.entries(labels).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, s[k]))));
   },
+  async library() {
+    const s = await api("/admin/library-status");
+    const cols = { documents: "الوثائق", official: "رسمية", demo: "تجريبية", approved: "معتمدة داخلياً", pending_review: "قيد المراجعة", status_verified: "حالتها موثقة رسمياً", with_original_file: "لها ملف أصلي", eligible_strict: "صالحة للإنتاج (الوضع الصارم)" };
+    const t = s.totals;
+    return h("div", {},
+      t.eligible_strict === 0 ? h("div", { class: "notice bad" }, h("strong", {}, "لا توجد وثيقة صالحة للاستخدام في الإنتاج بعد. "), "في الوضع الصارم ستمتنع المنصة عن الإجابة حتى تُستورد وثائق رسمية وتُراجع ويُوثق مصدرها وحالتها.") : null,
+      h("p", { class: "small muted" }, "أرقام فعلية من قاعدة البيانات بتاريخ ", fmtDate(s.generated_at), ". المصادر: ", t.sources, " (النشطة ", t.sources_active, ") · الأحكام الرسمية: ", t.judgments_official, " · التجريبية: ", t.judgments_demo),
+      tbl(["المجال", ...Object.values(cols)], s.by_domain.filter((d) => d.documents || ["labor", "real_estate", "banking", "commerce"].includes(d.domain)).map((d) => h("tr", {}, h("td", {}, d.name_ar), Object.keys(cols).map((k) => h("td", {}, d[k]))))));
+  },
+  async collection() {
+    const s = await api("/admin/collection-status");
+    const t = s.totals;
+    const CHECK_AR = { reachable: "متاح", unreachable: "غير متاح", blocked_by_network: "محجوب من شبكة الخادم", error: "خطأ", robots_disallow: "يمنعه robots.txt" };
+    const TSTAT_AR = { pending: "بانتظار التنزيل", url_unknown: "الرابط غير معروف بعد", downloaded: "نُزّل", failed: "فشل", duplicate: "مكرر", skipped_terms: "تُرك احتراماً للقيود" };
+    const kv = { sources: "الجهات المسجلة", sources_reachable: "جهات وصلنا إليها", sources_blocked_by_network: "جهات محجوبة من الشبكة", sources_never_checked: "جهات لم تُفحص", sources_compliance_reviewed: "بطاقات امتثال مراجعة",
+      targets: "وثائق مستهدفة", targets_with_known_url: "لها رابط رسمي معروف", targets_downloaded: "نُزّلت فعلاً", official_documents: "وثائق رسمية في المكتبة", official_with_original: "لها أصل محفوظ وبصمة",
+      official_pending_review: "تنتظر مراجعة قانونية", official_approved: "معتمدة", official_repealed_or_amended: "معدلة أو ملغاة", extraction_failures: "إخفاقات استخراج", judgments_official: "أحكام رسمية", attempts_logged: "محاولات مسجلة" };
+    return h("div", {},
+      h("div", { class: "notice" }, h("strong", {}, s.label, ": "), "الأرقام من قاعدة البيانات بتاريخ ", fmtDate(s.generated_at), ". تسجيل جهة أو هدف ليس دليلاً على جمع وثائقه، ولا تُعتمد أي وثيقة مجموعة دون مراجعة بشرية."),
+      h("div", { class: "grid" }, Object.entries(kv).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, t[k])))),
+      can("sources.manage") ? h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: async () => { try { const r = await api("/admin/collection/check-sources", { body: {} }); toast("انتهى الفحص: " + JSON.stringify(r.by_result)); pageAdmin("collection"); } catch (e) { toast(e.message); } } }, "فحص الوصول إلى الجهات الآن")) : null,
+      h("h3", {}, "التغطية حسب القطاع"),
+      tbl(["القطاع", "مستهدفة", "نُزّلت", "التغطية", "وثائق", "معتمدة"], s.by_sector.map((x) => h("tr", {}, h("td", {}, x.name_ar), h("td", {}, x.targets), h("td", {}, x.downloaded), h("td", {}, x.coverage_pct === null ? "—" : x.coverage_pct + "%"), h("td", {}, x.documents), h("td", {}, x.approved)))),
+      h("h3", {}, "الجهات والمصادر"),
+      tbl(["الجهة", "النطاق", "آخر فحص", "النتيجة", "وثائق", "معتمدة"], s.sources.map((x) => h("tr", {}, h("td", {}, x.name_ar), h("td", { dir: "ltr" }, x.allowed_domain), h("td", {}, x.last_check_at ? fmtDate(x.last_check_at) : "لم يُفحص"), h("td", { title: x.last_check_detail || "" }, CHECK_AR[x.last_check_result] || "—"), h("td", {}, x.documents), h("td", {}, x.approved)))),
+      h("h3", {}, "النواقص حسب الأولوية"),
+      tbl(["الأولوية", "الوثيقة", "القطاع", "الحالة", "السبب"], s.gaps_by_priority.map((g) => h("tr", {}, h("td", {}, g.priority), h("td", {}, g.title), h("td", {}, g.sector), h("td", {}, TSTAT_AR[g.status] || g.status), h("td", { class: "small" }, g.last_error || "")))),
+      s.failures.length ? h("div", {}, h("h3", {}, "الإخفاقات المسجلة"), tbl(["النوع", "النتيجة", "العدد"], s.failures.map((f) => h("tr", {}, h("td", {}, f.kind), h("td", {}, f.outcome), h("td", {}, f.n))))) : null);
+  },
+  async explanations() {
+    const q = await api("/admin/explanations");
+    if (!q.length) return h("div", { class: "card empty" }, "لا توجد شروح بانتظار المراجعة.");
+    return h("div", {}, h("p", { class: "muted small" }, "الشرح لا يظهر للمستخدم إلا بعد اعتمادك. لا يغير الشرح الاقتباس ولا بيانات الوثيقة. اكتب سبب قرارك دائماً."),
+      q.map((e) => {
+        const reason = h("input", { type: "text", placeholder: "سبب القرار (إلزامي)" });
+        const edit = h("textarea", { style: "min-height:80px" }, e.generated_text);
+        const act = async (decision) => {
+          try { await api(`/admin/explanations/${e.id}`, { body: { decision, reason: reason.value, text: decision === "edit" ? edit.value : null } }); toast("حُفظ القرار"); pageAdmin("explanations"); }
+          catch (ex) { toast(ex.message); }
+        };
+        return h("div", { class: "card" }, h("h3", {}, e.document_title, " — ", e.article_label, " ", demoBadge(e.is_demo)),
+          h("p", { class: "small" }, h("strong", {}, "نص المادة: ")), h("blockquote", {}, e.article_text),
+          h("p", { class: "small" }, h("strong", {}, "شرح النموذج (", e.model, "):")), edit,
+          h("p", { class: "small muted" }, "الفحص الآلي: ", e.auto_check.level === "supported" ? "منقول حرفياً" : "يحتاج حكمك — " + (e.auto_check.reason || "صياغة حرة")),
+          h("div", { class: "row" }, reason,
+            h("button", { class: "btn", onclick: () => act("approve") }, "اعتماد كما هو"),
+            h("button", { class: "btn ghost", onclick: () => act("edit") }, "اعتماد بعد التعديل"),
+            h("button", { class: "btn ghost", onclick: () => act("reject") }, "رفض")));
+      }));
+  },
   async queue() {
     const q = await api("/admin/review-queue");
     if (!q.length) return h("div", { class: "card empty" }, "لا توجد إصدارات بانتظار المراجعة.");
     return h("div", {}, q.map((v) => {
       const notes = h("input", { type: "text", placeholder: "ملاحظات المراجعة" }); const diff = h("div");
       return h("div", { class: "card" }, h("h3", {}, v.title, ` — الإصدار ${v.version_no}`), h("p", { class: "small muted" }, v.change_summary || "", " · البصمة: ", v.sha256.slice(0, 16), "…"),
+        v.original_sha256 ? extractionBox(v) : h("p", { class: "small muted" }, "نص مُدخل يدوياً (لا ملف أصلي مرفق). قارنه بالمصدر الرسمي قبل الاعتماد."),
         h("div", { class: "row" }, h("a", { href: `#/doc/${v.document_id}?version=${v.version_id}` }, "عرض النص"),
           v.approved_version_id ? h("button", { class: "btn ghost", onclick: async () => {
             const r = await api(`/library/documents/${v.document_id}/diff?old=${v.approved_version_id}&new=${v.version_id}`);

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from .. import files as filesvc
 from .. import library
 from ..db import q, q1, rows, tx
+from ..config import settings
 from ..security import ROLES, audit, rate_limit, require
 
 router = APIRouter(prefix="/api/admin", tags=["الإدارة"], dependencies=[Depends(rate_limit)])
@@ -190,7 +191,57 @@ async def import_document_file(file: UploadFile = File(...), meta: str = Form(..
         raise HTTPException(400, "تعذر استخراج نص من الملف (قد يحتاج OCR). الصق النص يدوياً.")
     d = json.loads(meta)
     d["text"] = text
-    return import_document(DocIn(**d), user)
+    r = import_document(DocIn(**d), user)
+    orig = library.attach_original(r["version_id"], file.filename or "original", mime, data, method)
+    audit(user["id"], "document.original", f"version:{r['version_id']}", orig["original_sha256"])
+    return r | orig | {"message": r["message"] + " حُفظ الملف الأصلي مع بصمته؛ قارن النص المستخرج بالأصل وقيّم جودته قبل الاعتماد."}
+
+
+@router.get("/versions/{vid}")
+def version_detail(vid: int, user=Depends(require("content.edit"))):
+    v = q1("""SELECT v.id, v.document_id, v.version_no, v.review_status, v.sha256, v.original_filename, v.original_mime, v.original_size,
+                     v.original_sha256, v.extraction_method, v.extraction_quality, v.extraction_notes, v.language, v.text_encoding,
+                     v.submitted_by, v.reviewed_by, v.reviewed_at, v.review_notes, v.change_summary, v.full_text, d.title
+              FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.id=?""", (vid,))
+    if not v:
+        raise HTTPException(404, "الإصدار غير موجود")
+    out = dict(v)
+    out["extraction_quality_ar"] = library.EXTRACTION_QUALITY.get(out["extraction_quality"], "")
+    out["articles"] = rows(q("SELECT id, label, text FROM articles WHERE version_id=? ORDER BY position", (vid,)))
+    return out
+
+
+@router.get("/versions/{vid}/original")
+def version_original(vid: int, user=Depends(require("content.edit"))):
+    from fastapi.responses import Response
+    try:
+        meta, data = library.read_original(vid)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    audit(user["id"], "document.original.read", f"version:{vid}", "")
+    return Response(content=data, media_type=meta["original_mime"] or "application/octet-stream",
+                    headers={"Content-Disposition": "attachment", "X-Original-SHA256": meta["original_sha256"]})
+
+
+class ExtractionIn(BaseModel):
+    quality: str
+    notes: str = Field(default="", max_length=2000)
+
+
+@router.post("/versions/{vid}/extraction")
+def version_extraction(vid: int, body: ExtractionIn, user=Depends(require("content.edit"))):
+    if body.quality == "good" and len(body.notes.strip()) < 10:
+        raise HTTPException(400, "اكتب ما قارنته بالأصل (10 أحرف على الأقل) قبل تقييم الاستخراج بـ«جيدة»")
+    try:
+        library.set_extraction_quality(vid, body.quality, body.notes)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit(user["id"], "version.extraction", f"version:{vid}", body.quality)
+    return {"ok": True, "quality": body.quality}
 
 
 class VersionIn(BaseModel):
@@ -241,6 +292,7 @@ def all_documents(status: str | None = None, user=Depends(require("content.edit"
 @router.get("/review-queue")
 def review_queue(user=Depends(require("content.edit"))):
     return rows(q("""SELECT v.id AS version_id, v.version_no, v.created_at, v.change_summary, v.sha256, v.submitted_by, d.id AS document_id, d.title,
+                            v.original_sha256, v.original_filename, v.extraction_method, v.extraction_quality, v.extraction_notes,
                             (SELECT id FROM document_versions p WHERE p.document_id=d.id AND p.review_status='approved') AS approved_version_id
                      FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE v.review_status='pending' ORDER BY v.id"""))
 
@@ -304,6 +356,124 @@ def official_check(doc_id: int, body: OfficialCheckIn, user=Depends(require("con
         raise HTTPException(400, str(e))
     audit(user["id"], "document.official_check", f"document:{doc_id}", f"matches={body.matches} status={body.status_confirmed}")
     return r
+
+
+@router.get("/explanations")
+def explanation_queue(status: str = "pending", user=Depends(require("explanations.review"))):
+    """قائمة شروح النموذج بانتظار المراجعة، مع نص المادة المقتبسة. لا تعرض وقائع القضية."""
+    if status not in ("pending", "approved", "edited", "rejected"):
+        raise HTTPException(400, "حالة غير معروفة")
+    out = rows(q("""SELECT e.id, e.analysis_id, e.article_id, e.version_id, e.model, e.generated_text, e.approved_text, e.status, e.reason,
+                           e.reviewed_at, e.created_at, a.label AS article_label, a.text AS article_text, d.title AS document_title, d.legal_status, d.is_demo
+                    FROM explanation_reviews e JOIN articles a ON a.id=e.article_id JOIN documents d ON d.id=a.document_id
+                    WHERE e.status=? ORDER BY e.id LIMIT 200""", (status,)))
+    from ..analysis import claim_support
+    for e in out:
+        level, reason = claim_support(e["generated_text"], e["article_text"])
+        e["auto_check"] = {"level": level, "reason": reason}  # إرشاد للمراجع فقط، لا يغني عن حكمه
+    return out
+
+
+class ExplanationDecision(BaseModel):
+    decision: str            # approve | edit | reject
+    text: str | None = Field(default=None, max_length=4000)
+    reason: str = Field(min_length=5, max_length=1000)
+
+
+@router.post("/explanations/{eid}")
+def review_explanation(eid: int, body: ExplanationDecision, user=Depends(require("explanations.review"))):
+    e = q1("SELECT * FROM explanation_reviews WHERE id=?", (eid,))
+    if not e:
+        raise HTTPException(404, "غير موجود")
+    if e["status"] != "pending":
+        raise HTTPException(400, "رُوجع هذا الشرح سابقاً")
+    if body.decision not in ("approve", "edit", "reject"):
+        raise HTTPException(400, "قرار غير معروف")
+    if body.decision == "edit" and not (body.text or "").strip():
+        raise HTTPException(400, "اكتب النص المعدل")
+    status = {"approve": "approved", "edit": "edited", "reject": "rejected"}[body.decision]
+    text = e["generated_text"] if status == "approved" else (body.text.strip() if status == "edited" else None)
+    with tx() as c:
+        c.execute("UPDATE explanation_reviews SET status=?, approved_text=?, reviewer_id=?, reason=?, reviewed_at=? WHERE id=?",
+                  (status, text, user["id"], body.reason, library.now_iso(), eid))
+    audit(user["id"], "explanation." + status, f"explanation:{eid}", body.reason)
+    return {"id": eid, "status": status}
+
+
+@router.get("/llm-usage")
+def llm_usage(days: int = 30, user=Depends(require("audit.read"))):
+    """الاستهلاك والتكلفة التقريبية بحسب الرموز. لا يحتوي محتوى أي قضية."""
+    days = max(1, min(days, 365))
+    since = f"-{days} days"
+    by_outcome = rows(q("SELECT outcome, COUNT(*) n FROM llm_usage WHERE created_at >= datetime('now', ?) GROUP BY outcome", (since,)))
+    by_day = rows(q("""SELECT date(created_at) day, COUNT(*) calls, COALESCE(SUM(input_tokens),0) input_tokens, COALESCE(SUM(output_tokens),0) output_tokens
+                       FROM llm_usage WHERE created_at >= datetime('now', ?) GROUP BY day ORDER BY day DESC""", (since,)))
+    return {"days": days, "by_outcome": by_outcome, "by_day": by_day,
+            "limits": {"per_user_daily": settings.llm_daily_limit_per_user, "total_daily": settings.llm_daily_limit_total, "timeout_seconds": settings.llm_timeout_seconds}}
+
+
+@router.get("/library-status")
+def library_status(user=Depends(require("content.edit"))):
+    """أرقام فعلية من قاعدة البيانات عن المكتبة، لكل مجال. لا تقديرات."""
+    from ..library import eligibility_clause
+    out = []
+    for d in rows(q("SELECT code, name_ar FROM domains WHERE parent_id IS NULL ORDER BY id")):
+        c = d["code"]
+        n = lambda sql: q1(sql, (c,))["n"]
+        out.append({
+            "domain": c, "name_ar": d["name_ar"],
+            "documents": n("SELECT COUNT(*) n FROM documents WHERE domain_code=?"),
+            "official": n("SELECT COUNT(*) n FROM documents WHERE domain_code=? AND is_demo=0"),
+            "demo": n("SELECT COUNT(*) n FROM documents WHERE domain_code=? AND is_demo=1"),
+            "approved": n("SELECT COUNT(*) n FROM documents d JOIN document_versions v ON v.id=d.current_version_id WHERE d.domain_code=? AND v.review_status='approved'"),
+            "pending_review": n("SELECT COUNT(DISTINCT v.document_id) n FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE d.domain_code=? AND v.review_status='pending'"),
+            "status_verified": n("SELECT COUNT(*) n FROM documents WHERE domain_code=? AND status_verified_at IS NOT NULL"),
+            "with_original_file": n("SELECT COUNT(DISTINCT v.document_id) n FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE d.domain_code=? AND v.original_sha256 IS NOT NULL"),
+            "eligible_strict": q1(f"""SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id
+                                     WHERE d.domain_code=? AND d.current_version_id IS NOT NULL AND {eligibility_clause(strict=True)}""", (c,))["n"],
+        })
+    totals = {k: sum(x[k] for x in out) for k in out[0] if k not in ("domain", "name_ar")} if out else {}
+    totals["sources"] = q1("SELECT COUNT(*) n FROM sources")["n"]
+    totals["sources_active"] = q1("SELECT COUNT(*) n FROM sources WHERE status='active'")["n"]
+    totals["judgments_official"] = q1("SELECT COUNT(*) n FROM judgments WHERE is_demo=0")["n"]
+    totals["judgments_demo"] = q1("SELECT COUNT(*) n FROM judgments WHERE is_demo=1")["n"]
+    return {"by_domain": out, "totals": totals, "generated_at": library.now_iso()}
+
+
+# ------------------------------------------------------------------ الحصر المرحلي وجمع المصادر الرسمية
+@router.get("/collection-status")
+def collection_status(user=Depends(require("content.edit"))):
+    """لوحة إدارة المصادر: أرقام فعلية من قاعدة البيانات (القسم 9 من البرومبت). لا تقديرات."""
+    from .. import collector
+    return collector.status_report()
+
+
+@router.get("/collection-attempts")
+def collection_attempts(limit: int = 200, user=Depends(require("content.edit"))):
+    return rows(q("""SELECT a.*, s.name_ar source_name, t.title target_title FROM collection_attempts a
+                     LEFT JOIN sources s ON s.id=a.source_id LEFT JOIN collection_targets t ON t.id=a.target_id
+                     ORDER BY a.id DESC LIMIT ?""", (max(1, min(limit, 1000)),)))
+
+
+@router.post("/collection/check-sources")
+def collection_check_sources(user=Depends(require("sources.manage"))):
+    """محاولة وصول فعلية لكل جهة مسجلة. يسجل كل نتيجة في collection_attempts."""
+    from .. import collector
+    res = collector.check_sources(delay=0.2)
+    audit(user["id"], "collection.check_sources", "sources", json.dumps(res, ensure_ascii=False))
+    return res
+
+
+@router.post("/collection/targets/{target_id}/fetch")
+def collection_fetch_target(target_id: int, user=Depends(require("sources.manage"))):
+    """تنزيل وثيقة مستهدفة من رابطها الرسمي (بعد robots.txt). النتيجة «قيد المراجعة» دائماً، لا اعتماد آلي."""
+    from .. import collector
+    try:
+        res = collector.fetch_target(target_id)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    audit(user["id"], "collection.fetch", f"collection_targets:{target_id}", json.dumps(res, ensure_ascii=False))
+    return res
 
 
 @router.get("/readiness")

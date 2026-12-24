@@ -72,3 +72,12 @@
 | PATCH | `/api/admin/plans/{code}` | الإدارة |
 | POST | `/api/admin/domains` | الإدارة |
 | GET | `/api/health` |  |
+
+## الحصر المرحلي وجمع المصادر (المرحلة الأولى)
+| الطريقة | المسار | الصلاحية | الوصف |
+|---|---|---|---|
+| GET | `/api/admin/collection-status` | content.edit | أرقام فعلية: الجهات، الأهداف، التغطية لكل قطاع، النواقص، الإخفاقات |
+| GET | `/api/admin/collection-attempts?limit=` | content.edit | سجل محاولات الوصول والتنزيل والاستخراج |
+| POST | `/api/admin/collection/check-sources` | sources.manage | محاولة وصول فعلية لكل جهة |
+| POST | `/api/admin/collection/targets/{id}/fetch` | sources.manage | تنزيل وثيقة مستهدفة (بعد robots.txt)؛ النتيجة قيد المراجعة دائماً |
+

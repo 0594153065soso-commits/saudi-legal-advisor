@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import arabic
+from . import arabic, meaning, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -47,6 +47,8 @@ def create_document(meta: dict, full_text: str, submitted_by: int | None) -> dic
               "official_url", "file_url", "keywords", "usage_rights", "is_demo", "org_id"]
     vals = {k: meta.get(k) for k in fields if meta.get(k) is not None}
     vals["uid"] = "DOC-" + uuid.uuid4().hex[:12].upper()
+    if submitted_by:
+        vals["entered_by"] = submitted_by
     with tx() as c:
         cols = ",".join(vals)
         cur = c.execute(f"INSERT INTO documents({cols}) VALUES ({','.join('?' * len(vals))})", list(vals.values()))
@@ -81,6 +83,55 @@ def add_version(doc_id: int, full_text: str, submitted_by: int | None, change_su
     return vid
 
 
+LIBRARY_DIR = "library"
+
+
+def attach_original(version_id: int, filename: str, mime: str, data: bytes, method: str) -> dict:
+    """يحفظ الملف الأصلي للإصدار كما هو (مشفراً) مع بصمته SHA-256. لا يُعدّل الأصل أبداً."""
+    from pathlib import Path
+    from .security import encrypt
+    digest = hashlib.sha256(data).hexdigest()
+    d = Path(settings.storage_dir) / LIBRARY_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    key = f"{LIBRARY_DIR}/{digest}.bin"
+    p = Path(settings.storage_dir) / key
+    if not p.exists():
+        p.write_bytes(encrypt(data))
+    with tx() as c:
+        c.execute("""UPDATE document_versions SET original_filename=?, original_mime=?, original_size=?, original_sha256=?,
+                     original_storage=?, extraction_method=?, extraction_quality='needs_review' WHERE id=?""",
+                  (filename[:200], mime, len(data), digest, key, method, version_id))
+    return {"original_sha256": digest, "original_size": len(data), "extraction_quality": "needs_review"}
+
+
+def read_original(version_id: int) -> tuple[dict, bytes]:
+    """يعيد الأصل بعد التحقق من أن بصمته لم تتغير منذ الحفظ."""
+    from pathlib import Path
+    from .security import decrypt
+    v = q1("SELECT original_filename, original_mime, original_sha256, original_storage FROM document_versions WHERE id=?", (version_id,))
+    if not v or not v["original_storage"]:
+        raise LookupError("لا يوجد ملف أصلي لهذا الإصدار")
+    data = decrypt((Path(settings.storage_dir) / v["original_storage"]).read_bytes())
+    if hashlib.sha256(data).hexdigest() != v["original_sha256"]:
+        raise RuntimeError("بصمة الملف الأصلي لا تطابق المسجلة؛ قد يكون الملف تغير أو تلف")
+    return dict(v), data
+
+
+EXTRACTION_QUALITY = {"unknown": "غير مقيّمة", "good": "جيدة (طابقها إنسان بالأصل)", "needs_review": "تحتاج مراجعة", "poor": "ضعيفة"}
+
+
+def set_extraction_quality(version_id: int, quality: str, notes: str) -> None:
+    if quality not in EXTRACTION_QUALITY:
+        raise ValueError("تقييم غير معروف")
+    v = q1("SELECT review_status FROM document_versions WHERE id=?", (version_id,))
+    if not v:
+        raise LookupError("الإصدار غير موجود")
+    if v["review_status"] != "pending":
+        raise ValueError("لا يُعدل تقييم إصدار تمت مراجعته")
+    with tx() as c:
+        c.execute("UPDATE document_versions SET extraction_quality=?, extraction_notes=? WHERE id=?", (quality, notes, version_id))
+
+
 def review_version(version_id: int, reviewer_id: int, approve: bool, notes: str = "") -> dict:
     v = q1("SELECT * FROM document_versions WHERE id=?", (version_id,))
     if not v:
@@ -89,6 +140,9 @@ def review_version(version_id: int, reviewer_id: int, approve: bool, notes: str 
         raise ValueError("هذا الإصدار تمت مراجعته سابقاً")
     if v["submitted_by"] and v["submitted_by"] == reviewer_id:
         raise PermissionError("لا يجوز اعتماد إصدار قدّمته بنفسك (مبدأ الفصل بين المهام)")
+    if approve and v["original_sha256"] and v["extraction_quality"] != "good":
+        # نص مستخرج آلياً من ملف (PDF/DOCX/OCR): لا اعتماد قبل أن يقارن إنسان النص بالأصل ويحكم بجودته
+        raise ValueError("لا يمكن اعتماد نص مستخرج من ملف قبل تقييم جودة الاستخراج بـ«جيدة» بعد مقارنته بالأصل")
     with tx() as c:
         if approve:
             c.execute("UPDATE document_versions SET review_status='superseded' WHERE document_id=? AND review_status='approved'", (v["document_id"],))
@@ -125,6 +179,8 @@ def record_official_check(doc_id: int, checker_id: int, matches: bool, notes: st
             if status_confirmed in ("in_force", "amended"):
                 c.execute("UPDATE documents SET legal_status=?, status_verified_by=?, status_verified_at=? WHERE id=?",
                           (status_confirmed, checker_id, ts, doc_id))
+                # تحقق إنسان من الحالة الحالية، فلم يعد تنبيه أم القرى صحيحاً
+                c.execute("UPDATE documents SET approval_mode='auto_official' WHERE id=? AND approval_mode IN ('auto_gazette','auto_consolidated')", (doc_id,))
         else:
             # عدم المطابقة يوقف الوثيقة فوراً حتى تُصحح
             c.execute("UPDATE documents SET is_enabled=0 WHERE id=?", (doc_id,))
@@ -172,9 +228,23 @@ class SemanticIndex:
     def __init__(self):
         self._vecs: dict[int, dict[str, float]] | None = None
         self._idf: dict[str, float] = {}
+        self._speller: understand.Speller | None = None
+        self._meaning: meaning.Library | None = None
 
     def invalidate(self):
-        self._vecs = None
+        self._vecs = self._speller = self._meaning = None
+
+    def meaning(self) -> meaning.Library:
+        if self._meaning is None:
+            self._meaning = meaning.Library(current_articles() if meaning.model() else [])
+        return self._meaning
+
+    def speller(self) -> understand.Speller:
+        """مصحح إملاء كلماته الصحيحة هي كلمات المكتبة نفسها."""
+        if self._speller is None:
+            self._speller = understand.Speller(Counter(w for r in q("SELECT a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id")
+                                                       for w in arabic.normalize(r["text"]).split()))
+        return self._speller
 
     @staticmethod
     def _grams(text: str) -> Counter:
@@ -220,16 +290,20 @@ class SemanticIndex:
 _INDEX = SemanticIndex()
 
 
-def eligibility_clause() -> str:
+def eligibility_clause(strict: bool | None = None) -> str:
     """شرط أهلية الوثيقة للاستخدام في الإجابات. مصدر واحد للحقيقة يستخدمه البحث والتحقق من الاستشهاد.
     يتطلب جدولي d (documents) و s (sources، بربط LEFT JOIN)."""
     base = ("d.is_enabled=1 AND d.country='SA' AND d.doc_type!='draft' "
-            "AND d.legal_status NOT IN ('draft','repealed','expired') AND (s.id IS NULL OR s.status!='stopped')")
-    if settings.strict_sources:
+            "AND d.legal_status NOT IN ('draft','repealed','expired') AND d.superseded_by_document_id IS NULL "
+            "AND d.repealed_by_document_id IS NULL AND (s.id IS NULL OR s.status!='stopped')")
+    if settings.strict_sources if strict is None else strict:
         # الوضع الصارم (إلزامي في الإنتاج): مصدر رسمي نشط + رابط رسمي + حالة نظامية موثقة بسجل تحقق، ولا بيانات تجريبية.
         # مكتبة المؤسسة الخاصة مستثناة لأنها سياسات المؤسسة نفسها وتبقى معزولة بـ org_id.
-        base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND s.status='active' AND d.official_url IS NOT NULL"
-                 " AND d.legal_status IN ('in_force','amended') AND d.status_verified_at IS NOT NULL))")
+        base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND (s.status='active' OR (d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated') AND s.status='needs_review'))"
+                 " AND d.official_url IS NOT NULL"
+                 " AND ((d.legal_status IN ('in_force','amended') AND d.status_verified_at IS NOT NULL)"
+                 # قرار المالك D14: نصوص أم القرى المحددة تُستخدم مع تنبيه ظاهر رغم أن حالتها الحالية غير متحقق منها
+                 " OR (d.approval_mode IN ('auto_gazette','auto_consolidated') AND d.legal_status='unverified'))))")
     return base
 
 
@@ -269,12 +343,57 @@ def article_for_viewer(article_id: int, user: dict | None) -> dict | None:
     return dict(a)
 
 
+TITLE_WEIGHT = 0.8  # سؤال فيه اسم النظام كله تقريباً
+LAW_WEIGHT = 1.8    # النظام الذي يحكم موضوع السؤال، عند أقوى دلالة (app/plain_speech.py وapp/saudi_lexicon.py)
+MEANING_WEIGHT = 0.4  # قرب المادة من معنى السؤال بالنموذج المحلي (app/meaning.py)، صفر بلا نموذج
+LAW_BONUS = 0.3     # يرفع مواده وإن كُتبت بغير ألفاظ السائل، والدلالة الصريحة أضعاف الظنية (تكعيب القوة)
+RARE_IN_TITLES = 6  # كلمة لا ترد إلا في أسماء قليلة («التدخين») تدل على النظام وحدها، بخلاف «العمل» و«الخاصة»
+
+
+def current_articles() -> list[tuple[int, str, str]]:
+    return [(r["id"], r["title"], r["text"]) for r in q("SELECT a.id, d.title, a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id")]
+
+
+def understand_question(text: str) -> understand.Understanding:
+    return understand.read(text, _INDEX.speller(), _INDEX.meaning().ask, meaning.other_subject)
+
+
+def domains_of(titles: list[str]) -> list[str]:
+    if not titles:
+        return []
+    return [r["domain_code"] for r in q(f"SELECT DISTINCT domain_code FROM documents WHERE domain_code IS NOT NULL AND title IN ({','.join('?' * len(titles))})", tuple(titles))]
+
+
+def title_match(query: str, titles: set[str]) -> tuple[dict[str, float], set[str]]:
+    """نصيب كل اسم وثيقة من كلمات السؤال موزوناً بندرة الكلمة (0 إلى 1)، والأسماء التي فيها كلمة نادرة من السؤال."""
+    asked = set(arabic.tokens(query)) - arabic.QUERY_FILLER
+    words = {t: {w for w in arabic.tokens(t) if len(w) > 2} for t in titles}
+    df = Counter(w for ws in words.values() for w in ws)
+    share, named = {}, set()
+    for title, ws in words.items():
+        if not (hit := ws & asked):
+            continue
+        weight = {w: math.log((len(titles) + 1) / df[w]) for w in ws}
+        share[title] = sum(weight[w] for w in hit) / (sum(weight.values()) or 1)
+        if share[title] >= 0.3 and any(df[w] <= RARE_IN_TITLES and len(w) > 3 for w in hit) and len(titles) > 50:
+            named.add(title)
+    return share, named
+
+
 def search_articles(query: str, *, limit: int = 8, domain: str | None = None, doc_type: str | None = None,
                     status: str | None = None, org_id: int | None = None, include_unapproved: bool = False,
                     include_drafts: bool = False, domains_boost: list[str] | None = None,
-                    domains_only: list[str] | None = None) -> list[dict]:
+                    domains_only: list[str] | None = None, topics: list | None = None,
+                    closeness: dict[int, float] | None = None) -> list[dict]:
     """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ."""
     toks = list(dict.fromkeys(arabic.tokens(query, expand=True)))
+    topics = topics or []
+    laws: dict[str, float] = {}
+    for t in topics:
+        for law in t.laws:
+            laws[law] = max(laws.get(law, 0), t.weight)
+    titles, named = title_match(query, {r["title"] for r in q("SELECT DISTINCT title FROM documents")})
+    toks = list(dict.fromkeys([arabic.light_stem(arabic.normalize(w)) for t in topics for w in t.terms] + toks))
     if not toks:
         return []
     where, params = _eligible_filter(include_unapproved, org_id, include_drafts)
@@ -282,16 +401,17 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         where += " AND d.domain_code=?"
         params.append(domain)
     if domains_only:
-        where += f" AND (d.domain_code IS NULL OR d.domain_code IN ({','.join('?' * len(domains_only))}))"
-        params.extend(domains_only)
+        where += (f" AND (d.domain_code IS NULL OR d.domain_code IN ({','.join('?' * len(domains_only))})"
+                  f" OR d.title IN ({','.join('?' * len(laws.keys() | named))}))")
+        params.extend([*domains_only, *(laws.keys() | named)])
     if doc_type:
         where += " AND d.doc_type=?"
         params.append(doc_type)
     if status:
         where += " AND d.legal_status=?"
         params.append(status)
-    base = f"""SELECT a.id, a.document_id, a.version_id, a.article_no, a.label, a.text, d.title, d.issuer, d.doc_type,
-                     d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, v.version_no,
+    base = f"""SELECT a.id, a.document_id, a.version_id, a.article_no, a.label, a.text, a.norm_text, d.title, d.issuer, d.doc_type,
+                     d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, d.approval_mode, v.version_no,
                      v.review_status
               FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
               LEFT JOIN sources s ON s.id=d.source_id
@@ -299,7 +419,16 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     eligible = {r["id"]: dict(r) for r in q(base, params)}
     if not eligible:
         return []
-    fts_q = " OR ".join('"' + t.replace('"', "") + '"*' for t in toks[:30])
+    ref = arabic.parse_article_ref(query)
+    exact: set[int] = set()
+    if ref:
+        for aid, r in eligible.items():
+            if r["article_no"] != ref["article_no"]:
+                continue
+            title_toks = set(arabic.tokens(r["title"]))
+            if not ref["title_hint"] or all(t in title_toks for t in ref["title_hint"]):
+                exact.add(aid)
+    fts_q = " OR ".join('"' + t.replace('"', "") + '"*' for t in toks[:40])
     bm = {}
     try:
         for r in q("SELECT rowid, bm25(articles_fts) AS s FROM articles_fts WHERE articles_fts MATCH ?", (fts_q,)):
@@ -309,10 +438,13 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         bm = {}
     sem = _INDEX.query(" ".join(toks) + " " + query, set(eligible) if include_unapproved is False else None)
     sem = {k: v for k, v in sem.items() if k in eligible}
+    closeness = {k: v for k, v in (closeness or {}).items() if k in eligible}
     max_bm = max(bm.values(), default=0) or 1.0
     scored = []
-    for aid in set(bm) | set(sem):
-        s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0)
+    for aid in set(bm) | set(sem) | set(closeness) | exact:
+        s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0) + MEANING_WEIGHT * closeness.get(aid, 0)
+        if aid in exact:
+            s = max(s, 0.5) + 1.0   # طلب صريح لمادة بعينها يتقدم على التشابه
         r = eligible[aid]
         # تكافؤ ما يُستخدم: لا نمنح الأحدث مرتبة أعلى تلقائياً؛ نعطي وزناً خفيفاً لحالة النفاذ المؤكدة والمجال
         if r["legal_status"] == "in_force":
@@ -320,8 +452,11 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         if domains_boost and r["domain_code"] in domains_boost:
             s *= 1.25
         # تغطية الكلمات
-        cover = sum(1 for t in toks if t in arabic.normalize(r["text"]) or t in " ".join(arabic.tokens(r["text"])))
+        cover = sum(1 for t in toks if t in r["norm_text"])
         s *= 0.7 + 0.3 * min(cover / max(len(toks), 1) * 3, 1)
+        s *= 1 + TITLE_WEIGHT * titles.get(r["title"], 0.0)
+        if r["title"] in laws:
+            s = s * (1 + (LAW_WEIGHT - 1) * laws[r["title"]]) + LAW_BONUS * laws[r["title"]] ** 3
         if r["article_no"] == 0 and r["label"] == "الديباجة":
             s *= 0.5
         scored.append((s, aid))
@@ -329,9 +464,32 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     out = []
     for s, aid in scored[:limit]:
         r = dict(eligible[aid])
+        r.pop("norm_text")
         r["score"] = round(s, 4)
+        r["closeness"] = closeness.get(aid, 0)
+        r["named_in_query"] = r["title"] in named
+        r["match_reasons"] = _match_reasons(r, toks, aid in exact, ref, bm.get(aid, 0) > 0, sem.get(aid, 0) > 0, domains_boost)
         out.append(r)
     return out
+
+
+def _match_reasons(r: dict, toks: list[str], is_exact: bool, ref: dict | None, by_text: bool, by_sem: bool,
+                   domains_boost: list[str] | None) -> list[str]:
+    """سبب اختيار المصدر، معروضاً للمستخدم (القسم 6 من الرسالة الثانية)."""
+    reasons = []
+    if is_exact:
+        reasons.append(f"رقم المادة المطلوب ({ref['article_no']})" + (" واسم الوثيقة" if ref and ref["title_hint"] else ""))
+    norm = arabic.normalize(r["text"]) + " " + " ".join(arabic.tokens(r["text"]))
+    hits = [t for t in toks if len(t) > 2 and t in norm][:4]
+    if by_text and hits:
+        reasons.append("كلمات مطابقة: " + "، ".join(hits))
+    if by_sem:
+        reasons.append("تقارب في المعنى مع سؤالك")
+    if domains_boost and r.get("domain_code") in domains_boost:
+        reasons.append("من مجال المسألة")
+    if r.get("legal_status") == "in_force":
+        reasons.append("حالتها نافذة بتحقق مسجل")
+    return reasons or ["أقرب نتيجة متاحة"]
 
 
 def neighbours(article: dict) -> list[dict]:
@@ -385,7 +543,35 @@ def document_detail(doc_id: int, version_id: int | None = None) -> dict | None:
                           UNION SELECT l.relation, d2.id, d2.title FROM document_links l JOIN documents d2 ON d2.id=l.from_document_id WHERE l.to_document_id=?""", (doc_id, doc_id)))
     d["doc_type_ar"] = DOC_TYPES.get(d["doc_type"], d["doc_type"])
     d["legal_status_ar"] = LEGAL_STATUS.get(d["legal_status"], d["legal_status"])
+    d["chain"] = document_chain(doc_id)
     return d
+
+
+CHAIN_LABELS = {"amends": "تعدّل", "amended_by": "عُدّلت بـ", "repealed_by": "أُلغيت بـ", "repeals": "تلغي",
+                "superseded_by": "حلّت محلها", "supersedes": "تحل محل"}
+
+
+def document_chain(doc_id: int) -> list[dict]:
+    """سلسلة التعديل والإلغاء والاستبدال في الاتجاهين، لتتبع أي نص هو الساري (القسم 6)."""
+    d = q1("SELECT amends_document_id, repealed_by_document_id, superseded_by_document_id FROM documents WHERE id=?", (doc_id,))
+    if not d:
+        return []
+    out = []
+
+    def add(rel, rs):
+        for r in rs:
+            if r and r["id"] != doc_id:
+                out.append({"relation": rel, "relation_ar": CHAIN_LABELS[rel], "id": r["id"], "title": r["title"],
+                            "legal_status": r["legal_status"], "legal_status_ar": LEGAL_STATUS.get(r["legal_status"])})
+    one = lambda i: [q1("SELECT id, title, legal_status FROM documents WHERE id=? AND is_enabled=1 AND org_id IS NULL", (i,))] if i else []
+    many = lambda col: rows(q(f"SELECT id, title, legal_status FROM documents WHERE {col}=? AND is_enabled=1 AND org_id IS NULL", (doc_id,)))
+    add("amends", one(d["amends_document_id"]))
+    add("amended_by", many("amends_document_id"))
+    add("repealed_by", one(d["repealed_by_document_id"]))
+    add("repeals", many("repealed_by_document_id"))
+    add("superseded_by", one(d["superseded_by_document_id"]))
+    add("supersedes", many("superseded_by_document_id"))
+    return out
 
 
 def to_json(x) -> str:

@@ -118,7 +118,9 @@ def test_44_contradicting_claim_with_valid_quote_rejected(client, user, monkeypa
     assert res["parties"]["other_rights"] == [] and res["parties"]["user_rights"] == []
     assert "لم يجتز الشرح الآلي التحقق" in res["legal_texts"][0]["explanation"]
     reasons = " ".join(r["reason"] for r in res["rejected_citations"])
-    assert "النفي" in reasons
+    # v6: يُرفض الشرح المناقض قبل وصوله للمراجعة البشرية؛ سبب الرفض صار «نسبة الحكم لطرف بنوع لا تذكره المادة»
+    # (يجوز لصاحب العمل ← المادة: لا يجوز لصاحب العمل) بدلاً من فحص النفي الذي أُبقي للادعاءات فقط
+    assert "النفي" in reasons or "لا تذكره المادة" in reasons
 
 
 def test_44_claim_support_levels():

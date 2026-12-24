@@ -24,11 +24,23 @@ class Settings:
     max_upload_mb: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_MB", "10")))
     file_retention_days: int = field(default_factory=lambda: int(_env("FILE_RETENTION_DAYS", "90")))
     rate_limit_per_minute: int = field(default_factory=lambda: int(_env("RATE_LIMIT_PER_MINUTE", "60")))
+    # memory: لكل عملية (نسخة واحدة) · db: مشترك بين العمليات على الخادم نفسه عبر قاعدة البيانات
+    rate_limit_backend: str = field(default_factory=lambda: _env("RATE_LIMIT_BACKEND", "memory"))
     seed_demo_data: bool = field(default_factory=lambda: _env("SEED_DEMO_DATA", "true").lower() == "true")
     admin_email: str | None = field(default_factory=lambda: _env("ADMIN_EMAIL"))
     admin_password: str | None = field(default_factory=lambda: _env("ADMIN_PASSWORD"))
     # الوضع الصارم: لا تُستخدم في الإجابات إلا وثائق لها مصدر رسمي نشط وحالة نظامية موثقة. إلزامي في الإنتاج.
     strict_sources: bool = field(default_factory=lambda: _env("STRICT_SOURCES", "false").lower() == "true")
+    llm_timeout_seconds: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT_SECONDS", "45")))
+    llm_daily_limit_per_user: int = field(default_factory=lambda: int(_env("LLM_DAILY_LIMIT_PER_USER", "20")))
+    llm_daily_limit_total: int = field(default_factory=lambda: int(_env("LLM_DAILY_LIMIT_TOTAL", "500")))
+    # التحقق بخطوتين إلزامي لأدوار الإدارة والمحتوى في الإنتاج (يمكن فرضه في غيره بالمتغير)
+    require_mfa_for_staff: bool = field(default_factory=lambda: _env("REQUIRE_MFA_FOR_STAFF", "true" if _env("APP_ENV", "development") == "production" else "false").lower() == "true")
+    # سياسة الاعتماد (قرار المالك D1): off = مراجع بشري فقط · official_source = اعتماد آلي لما يُجمع من مصدر حكومي رسمي
+    # بعد اجتياز فحوص آلية صارمة، مع وسمه صراحة بأنه لم يراجعه محامٍ. لا يشمل أي إدخال يدوي أو رفع ملف.
+    auto_approval_policy: str = field(default_factory=lambda: _env("AUTO_APPROVAL_POLICY", "official_source"))
+    # نموذج المعنى المحلي المجاني (اختياري): scripts/get_model.py
+    meaning_model_dir: str = field(default_factory=lambda: _env("MEANING_MODEL_DIR", str(BASE_DIR / "data" / "models" / "multilingual-e5-base")))
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):

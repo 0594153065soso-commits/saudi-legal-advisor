@@ -71,12 +71,14 @@ def search(q_: str = Query("", alias="q"), domain: str | None = None, doc_type: 
 def _slim(r: dict) -> dict:
     return {k: r[k] for k in ("id", "document_id", "version_id", "version_no", "article_no", "label", "text", "title", "issuer",
                               "doc_type", "legal_status", "official_url", "last_verified_at", "is_demo", "domain_code", "score")} | {
-        "legal_status_ar": library.LEGAL_STATUS.get(r["legal_status"]), "doc_type_ar": library.DOC_TYPES.get(r["doc_type"])}
+        "approval_mode": r.get("approval_mode", "human"),
+        "legal_status_ar": library.LEGAL_STATUS.get(r["legal_status"]), "doc_type_ar": library.DOC_TYPES.get(r["doc_type"]),
+        "match_reasons": r.get("match_reasons", [])}
 
 
 @router.get("/library/documents")
 def list_documents(domain: str | None = None, doc_type: str | None = None, user=Depends(optional_user)):
-    sql = """SELECT d.id, d.uid, d.title, d.doc_type, d.issuer, d.legal_status, d.domain_code, d.is_demo, d.last_verified_at, d.official_url,
+    sql = """SELECT d.id, d.uid, d.title, d.doc_type, d.issuer, d.legal_status, d.domain_code, d.is_demo, d.last_verified_at, d.official_url, d.approval_mode,
                     v.version_no FROM documents d JOIN document_versions v ON v.id=d.current_version_id
              WHERE d.is_enabled=1 AND (d.org_id IS NULL OR d.org_id=?)"""
     params: list = [user.get("org_id") if user else -1]

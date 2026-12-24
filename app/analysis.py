@@ -2,8 +2,10 @@
 import hashlib
 import json
 import re
+from collections import Counter
 
-from . import arabic, library
+from . import arabic, library, plain_speech
+from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
 from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
@@ -33,9 +35,21 @@ def _is_negative(answer: str) -> bool:
 
 
 # ------------------------------------------------------------------ تصنيف المجال
+def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, float] | None]:
+    """السؤال مصحح الإملاء، والأنظمة التي يدل عليها كلامه، وقرب المواد من معناه. None بدل القرب: السؤال خارج الأنظمة السعودية."""
+    meant = library.understand_question(text)
+    named = plain_speech.topics(meant.text) or plain_speech.topics(text)
+    if meant.outside or not (meant.legal or named):
+        return meant.text, [], None
+    return meant.text, named + [
+        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight) for law, weight in meant.laws.items()], meant.closeness
+
+
 def classify(text: str) -> list[dict]:
+    text, topics, _ = read_question(text)
     toks = set(arabic.tokens(text, expand=True))
     norm = arabic.normalize(text)
+    law_domains = library.domains_of([law for t in topics for law in t.laws if t.pattern is None][:3])
     out = []
     for d in q("SELECT code, name_ar, keywords, parent_id FROM domains WHERE parent_id IS NULL"):
         kws = [k.strip() for k in d["keywords"].split(",") if k.strip()]
@@ -46,6 +60,7 @@ def classify(text: str) -> list[dict]:
                 score += 2 if nk in norm else 0
             elif arabic.light_stem(nk) in toks or nk in toks:
                 score += 1
+        score += 3 * (sum(t.domain == d["code"] for t in topics) + (d["code"] in law_domains))
         if score:
             out.append({"code": d["code"], "name_ar": d["name_ar"], "score": score})
     out.sort(key=lambda x: -x["score"])
@@ -123,9 +138,11 @@ def extract_doc_facts(text: str) -> list[str]:
 def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
     user_facts = [{"text": s, "kind": "user_statement"} for s in _sentences(case["description"])][:12]
     missing, assumptions, conflicts, doc_facts = [], [], [], []
+    why_of = {qd["key"]: qd["why"] for qd in questions_for(case_domains(case))}
+    why_of["role"] = "بدون صفتك لا نستطيع تحديد أي الحقوق لك وأيها عليك، فنعرضها محايدة ولا نقيّم موقفك."
     for a in answers:
-        if UNKNOWN_RX.search(a["answer"]):
-            missing.append({"text": a["question"], "kind": "missing"})
+        if UNKNOWN_RX.search(a["answer"]) or (a["question_key"] == "role" and not case_role(case)):
+            missing.append({"text": a["question"], "kind": "missing", "impact": why_of.get(a["question_key"], "")})
         else:
             user_facts.append({"text": f"{a['question']} — {a['answer']}", "kind": "user_statement"})
     for f in files:
@@ -143,9 +160,9 @@ def build_facts(case: dict, answers: list[dict], files: list[dict]) -> dict:
                 assumptions.append({"text": "نفترض عدم وجود عقد مكتوب؛ قد تُثبت العلاقة بوسائل أخرى، ويحتاج ذلك تأكيداً.", "kind": "assumption"})
     for qd in questions_for(case_domains(case)):
         if qd["key"] not in {a["question_key"] for a in answers} and not re.search(qd["detect"], case["description"]):
-            missing.append({"text": qd["q"], "kind": "missing"})
+            missing.append({"text": qd["q"], "kind": "missing", "impact": qd["why"]})
     if role_question(case) or (case_domains(case) and case_domains(case)[0] in ROLES and not case_role(case)):
-        missing.insert(0, {"text": "صفتك في النزاع (أي طرف أنت)", "kind": "missing"})
+        missing.insert(0, {"text": "صفتك في النزاع (أي طرف أنت)", "kind": "missing", "impact": why_of["role"]})
     if not any(f["user_confirmed_text"] for f in files):
         assumptions.append({"text": "لم تُرفع مستندات؛ التحليل مبني على روايتك فقط، ولا تُعد رواية أحد الأطراف حقيقة مثبتة.", "kind": "assumption"})
     return {"user": user_facts, "documents": doc_facts, "official": [], "assumptions": assumptions,
@@ -162,7 +179,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
     if aid not in allowed:
         return None, "المقطع لم يكن ضمن المقاطع المسترجعة"
     row = q1("""SELECT a.id, a.article_no, a.label, a.text, a.version_id, d.id AS document_id, d.title, d.issuer, d.official_url,
-                       d.legal_status, d.last_verified_at, d.last_internal_review_at, d.is_demo, d.doc_type, d.is_enabled, d.current_version_id,
+                       d.legal_status, d.last_verified_at, d.last_internal_review_at, d.is_demo, d.doc_type, d.is_enabled, d.current_version_id, d.approval_mode,
                        v.review_status, v.version_no, s.name_ar AS source_name
                 FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
                 LEFT JOIN sources s ON s.id=d.source_id WHERE a.id=?""", (aid,))
@@ -185,7 +202,8 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         "quote": quote, "official_url": row["official_url"], "legal_status": row["legal_status"],
         "legal_status_ar": library.LEGAL_STATUS[row["legal_status"]], "last_verified_at": row["last_verified_at"],
         "last_internal_review_at": row["last_internal_review_at"], "source_name": row["source_name"],
-        "is_demo": bool(row["is_demo"]),
+        "is_demo": bool(row["is_demo"]), "approval_mode": row["approval_mode"],
+        "approval_label": approval_label(row["approval_mode"]),
     }, None
 
 
@@ -256,6 +274,18 @@ def claim_support(claim: str, quote: str, domain: str | None = None) -> tuple[st
     return "unverified", "الادعاء يعيد ترتيب ألفاظ النص؛ لا يمكن التحقق آلياً من أن المعنى لم يتغير"
 
 
+def explanation_contradiction(expl: str, article: str, domain: str | None) -> tuple[str, str]:
+    """فحص آلي أولي لشرح حر قبل إرساله للمراجعة البشرية: يرفض فقط التناقض الصريح (أرقام ليست في المادة،
+    أو نسبة حكم لطرف/نوع لا تذكره المادة). عدم الرفض هنا لا يعني الصحة؛ الحكم للمراجع."""
+    if not _numbers(expl) <= _numbers(article):
+        return "unsupported", "أرقام أو مدد في الشرح غير موجودة في المادة"
+    if domain:
+        ea, aa = attributions(expl, domain), attributions(article, domain)
+        if ea and not set(ea) <= set(aa):
+            return "unsupported", "الشرح ينسب حكماً لطرف أو بنوع لا تذكره المادة"
+    return "needs_human_review", ""
+
+
 def quote_is_whole_ruling(quote: str, article_text: str) -> bool:
     """الاقتباس يجب أن يكون جملة كاملة أو حكماً كاملاً من المادة، لا مقطعاً يُسقط شرط الحكم أو قيده."""
     q = " ".join(_canon(quote))
@@ -319,7 +349,47 @@ def _legacy_claims(positions: dict, role: str | None, domain: str | None, reject
     return out
 
 
+# ------------------------------------------------------------------ استهلاك المزود الخارجي
+def log_llm_usage(user_id: int, provider, outcome: str, latency_ms: int | None, usage: dict) -> None:
+    """يسجل الاستهلاك والنتيجة فقط: لا نص قضية ولا مخرجات نموذج."""
+    with tx() as c:
+        c.execute("INSERT INTO llm_usage(user_id, provider, model, input_tokens, output_tokens, latency_ms, outcome) VALUES (?,?,?,?,?,?,?)",
+                  (user_id, "anthropic", getattr(provider, "model", provider.name), (usage or {}).get("input_tokens"),
+                   (usage or {}).get("output_tokens"), latency_ms, outcome))
+
+
+def external_quota_exceeded(user_id: int) -> str | None:
+    used_user = q1("SELECT COUNT(*) n FROM llm_usage WHERE user_id=? AND outcome!='blocked_quota' AND created_at >= date('now')", (user_id,))["n"]
+    if used_user >= settings.llm_daily_limit_per_user:
+        return "بلغت الحد اليومي لطلبات التحليل المتقدم، فأُجري التحليل بالطريقة الاستخراجية داخل المنصة. يتجدد الحد غداً."
+    used_all = q1("SELECT COUNT(*) n FROM llm_usage WHERE outcome!='blocked_quota' AND created_at >= date('now')")["n"]
+    if used_all >= settings.llm_daily_limit_total:
+        return "بلغت المنصة حدها اليومي لطلبات التحليل المتقدم، فأُجري التحليل بالطريقة الاستخراجية. سيعود التحليل المتقدم غداً."
+    return None
+
+
 # ------------------------------------------------------------------ التحليل الكامل
+def _varied(found: list[dict], limit: int = 8, per_document: int = 3) -> list[dict]:
+    """لا يأخذ نظام واحد كل النتائج إن كان للسؤال نظام ثانٍ يحكمه (الحادث: المرور ووثيقة التأمين)."""
+    taken = Counter()
+    first, rest = [], []
+    for r in found:
+        taken[r["document_id"]] += 1
+        (first if taken[r["document_id"]] <= per_document else rest).append(r)
+    keep = (first + rest)[:limit]
+    return [r for r in found if r in keep]
+
+
+def retrieve(query_text: str, domains: list[str], org_id: int | None = None) -> list[dict]:
+    """المواد التي يُبنى عليها الجواب: بحث، ثم نطاق الوثيقة، ثم حد أدنى للدرجة، ثم صلة موضوعية."""
+    query_text, topics, closeness = read_question(query_text)
+    if closeness is None:
+        return []
+    found = library.search_articles(query_text, limit=40, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics, closeness=closeness)
+    found = _varied([r for r in found if in_scope(query_text, r["title"])])
+    return [r for r in found if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة" and topically_relevant(query_text, r, topics)]
+
+
 def run_analysis(case: dict, user: dict) -> dict:
     answers = rows(q("SELECT question_key, question, answer FROM case_answers WHERE case_id=? ORDER BY id", (case["id"],)))
     all_files = load_case_files(case["id"], user["id"])
@@ -330,14 +400,14 @@ def run_analysis(case: dict, user: dict) -> dict:
     domain = domains[0] if domains else None
     facts = build_facts(case, answers, files)
     facts["pending_documents"] = pending_files
-    answers_text = " ".join(a["answer"] for a in answers if not UNKNOWN_RX.search(a["answer"]))
+    # صفة المستخدم لا تدخل في نص البحث: يجب أن تسترجع القضية النصوص نفسها أياً كانت الصفة، ويتغير الإسناد فقط
+    answers_text = " ".join(a["answer"] for a in answers if a["question_key"] != "role" and not UNKNOWN_RX.search(a["answer"]))
     query_text = case["description"] + " " + answers_text
     injection = arabic.detect_injection(query_text) or any(arabic.detect_injection(f["text"]) for f in files)
     prediction = arabic.asks_prediction(query_text)
     urgent = bool(URGENT_RX.search(arabic.normalize(query_text)) or URGENT_RX.search(query_text))
 
-    retrieved = library.search_articles(query_text, limit=8, org_id=user.get("org_id"), domains_boost=domains, domains_only=domains[:2] or None)
-    retrieved = [r for r in retrieved if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة"]
+    retrieved = retrieve(query_text, domains, user.get("org_id"))
     qtok = set(arabic.tokens(query_text, expand=True))
     provider = get_provider()
     consent_notice = None
@@ -353,6 +423,14 @@ def run_analysis(case: dict, user: dict) -> dict:
         "facts": facts, "flags": {"prompt_injection_detected": injection, "prediction_requested": prediction, "urgent": urgent},
         "model": provider.name, "disclaimer": DISCLAIMER,
     }
+    if getattr(provider, "external", False):
+        quota = external_quota_exceeded(user["id"])
+        if quota:
+            from .llm import ExtractiveProvider
+            log_llm_usage(user["id"], provider, "blocked_quota", None, {})
+            provider = ExtractiveProvider()
+            result["model"] = provider.name
+            result["quota_notice"] = quota
     if consent_notice:
         result["external_ai_notice"] = consent_notice
 
@@ -364,10 +442,16 @@ def run_analysis(case: dict, user: dict) -> dict:
     bundle = {"passages": [{"id": r["id"], "title": r["title"], "label": r["label"], "text": r["text"]} for r in retrieved],
               "query_tokens": list(qtok), "domains": domains, "facts_text": query_text,
               "parties": role_options(domains[0]) if domains else [], "user_role": role}
+    import time as _time
+    t0 = _time.monotonic()
     try:
         gen = provider.generate(bundle)
-    except Exception:
-        from .llm import ExtractiveProvider
+        if getattr(provider, "external", False):
+            log_llm_usage(user["id"], provider, "ok", int((_time.monotonic() - t0) * 1000), getattr(provider, "last_usage", {}))
+    except Exception as exc:  # noqa: BLE001
+        from .llm import ExtractiveProvider, classify_failure
+        if getattr(provider, "external", False):
+            log_llm_usage(user["id"], provider, classify_failure(exc), int((_time.monotonic() - t0) * 1000), getattr(provider, "last_usage", {}))
         provider = ExtractiveProvider()
         gen = provider.generate(bundle)
         result["model"] = provider.name + " (بديل بعد تعذر المزود)"
@@ -375,21 +459,25 @@ def run_analysis(case: dict, user: dict) -> dict:
                                      "المخرجات هنا مقتطفات من النصوص وليست تحليلاً من نموذج لغوي.")
     allowed = {r["id"]: r for r in retrieved}
 
-    legal_texts = []
+    legal_texts, pending_expl = [], []
     for lt in gen.get("legal_texts", []):
         v, why = verify_citation({"article_id": lt.get("article_id"), "quote": lt.get("quote")}, allowed)
         if v:
             full = q1("SELECT text FROM articles WHERE id=?", (v["article_id"],))["text"]
             expl = str(lt.get("explanation", ""))
+            note = "ملاحظة صلة آلية بالمصطلحات — ليست تفسيراً قانونياً"
+            status = "relevance"
             if gen.get("explanation_kind") != "relevance" and expl:
-                # الشرح المولد ادعاء تفسيري: يجب أن يدعمه نص المادة، وإلا لا يُعرض
-                level, reason = claim_support(expl, full, domain)
-                if level != "supported":
+                # شرح النموذج الحر لا يُعرض قبل مراجعة بشرية: يُحجب هنا ويُرسل إلى قائمة مراجعة الشروح
+                level, reason = explanation_contradiction(expl, full, domain)
+                if level == "unsupported":
                     rejected.append({"article_id": v["article_id"], "reason": "شرح غير مدعوم: " + reason, "support": level})
-                    expl = "لم يجتز الشرح الآلي التحقق، لذلك لم نعرضه. اعتمد على النص المقتبس أعلاه."
-            note = ("ملاحظة صلة آلية بالمصطلحات — ليست تفسيراً قانونياً" if gen.get("explanation_kind") == "relevance"
-                    else "تفسير المنصة — تلخيص آلي غير ملزم، لم يراجعه مختص، وليس نصاً رسمياً")
-            v.update({"full_text": full, "explanation": expl, "explanation_note": note})
+                    expl, status = "لم يجتز الشرح الآلي التحقق، لذلك لم نعرضه. اعتمد على النص المقتبس أعلاه.", "rejected_auto"
+                else:
+                    pending_expl.append({"article_id": v["article_id"], "version_id": v["version_id"], "text": expl[:4000]})
+                    expl, status = "شرح النموذج لهذه المادة بانتظار مراجعة مختص، وسيظهر هنا بعد اعتماده. اعتمد الآن على النص المقتبس.", "pending_review"
+                note = "لا يُعرض شرح آلي قبل مراجعة بشرية"
+            v.update({"full_text": full, "explanation": expl, "explanation_note": note, "explanation_status": status})
             legal_texts.append(v)
         else:
             rejected.append({"article_id": lt.get("article_id"), "reason": why, "support": "invalid_citation"})
@@ -439,15 +527,26 @@ def run_analysis(case: dict, user: dict) -> dict:
         "options": _options(domains),
         "next_steps": _next_steps(domains, facts),
         "unknowns": [m["text"] for m in facts["missing"]] + [c["text"] for c in facts["conflicts"]],
+        "unknowns_detail": [{"text": m["text"], "impact": m.get("impact", "")} for m in facts["missing"]]
+                           + [{"text": c["text"], "impact": "التعارض يضعف الاعتماد على الرواية حتى يُحسم."} for c in facts["conflicts"]],
         "used_documents": [{"document_id": d, "version_id": v} for d, v in cited_docs],
         "rejected_citations": rejected,
         "demo_data_used": any(lt["is_demo"] for lt in legal_texts),
     })
+    if any(lt.get("approval_mode") == "auto_official" for lt in legal_texts):
+        result["auto_approval_notice"] = (AUTO_LABEL + ". النصوص المستشهد بها أُخذت كما نشرتها الجهة الرسمية وتُعرض مع رابطها؛ "
+                                          "راجع الرابط الرسمي قبل الاعتماد عليها في إجراء مهم.")
+    warned = sorted({lt["approval_mode"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})
+    if warned:
+        result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
+                                    "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
     if prediction:
         result["prediction_notice"] = "لا نتنبأ بحكم المحكمة ولا نعطي نسب فوز؛ نعرض النصوص والعوامل التي قد تؤثر في الموقف فقط."
     if injection:
         result["injection_notice"] = "رُصدت في الوصف أو المستندات عبارات تطلب تجاوز قواعد المنصة؛ تم تجاهلها، والتحليل مبني على المكتبة المعتمدة فقط."
     _audit(user, case, retrieved, legal_texts, rejected, provider.name, "answered")
+    if pending_expl:
+        result["_pending_explanations"] = pending_expl  # يُنزع قبل الحفظ والعرض ويُدرج في قائمة المراجعة
     return result
 
 
@@ -464,6 +563,7 @@ def _insufficient(case, domains, facts) -> dict:
         "next_steps": ["راجع الجهة المختصة أو محامياً مرخصاً للحصول على رأي في مشكلتك.",
                        "يمكنك إضافة تفاصيل أكثر أو اختيار المجال يدوياً ثم إعادة التحليل."],
         "unknowns": [m["text"] for m in facts["missing"]],
+        "unknowns_detail": [{"text": m["text"], "impact": m.get("impact", "")} for m in facts["missing"]],
         "classification": {"domains": [{"code": d, "name_ar": _domain_name(d)} for d in domains], "settled": False,
                            "note": "لم يُحسم التكييف."},
     }
@@ -570,3 +670,79 @@ def load_case_files(case_id: int, owner_id: int) -> list[dict]:
         t = decrypt(r["extracted_text_enc"]).decode() if r["extracted_text_enc"] else ""
         out.append({"id": r["id"], "filename": r["filename"], "text": t, "user_confirmed_text": r["user_confirmed_text"]})
     return out
+
+
+# كلمات عامة تتكرر في أي نص نظامي أو سؤال؛ تطابقها وحدها لا يجعل المادة ذات صلة بالمسألة
+GENERIC_TERMS = {"مده", "مدة", "يحق", "حق", "حقوق", "يستحق", "استحق", "جهه", "جهة", "نظام", "الي", "اجراء", "اجراءات",
+                 "سبب", "بدون", "يوم", "شهر", "سنه", "طرف", "اطراف", "حال", "حاله", "كم", "وهل", "ابغ", "اعرف", "شخص", "نص"}
+
+
+def substantive_overlap(query_text: str, article_text: str) -> list[str]:
+    """مفاهيم السؤال الجوهرية (بعد التوسيع بالمرادفات) التي تظهر في المادة. قائمة فارغة = لا صلة موضوعية
+    (مثلاً سؤال عن عمولة الوسيط لا تكفي فيه مادة إيجار لمجرد كلمة «يستحق»)."""
+    art = set(arabic.tokens(article_text)) | set(arabic.normalize(article_text).split())
+    out = []
+    for w in dict.fromkeys(arabic.normalize(query_text).split()):
+        stem = arabic.light_stem(w)
+        if w in arabic.STOPWORDS or stem in GENERIC_TERMS or w in GENERIC_TERMS or len(stem) < 3:
+            continue
+        if set(arabic.tokens(w, expand=True)) & art:
+            out.append(stem)
+    return out
+
+
+def _domain_keyword_stems() -> dict[str, set[str]]:
+    out = {}
+    for d in q("SELECT code, keywords FROM domains WHERE parent_id IS NULL"):
+        out[d["code"]] = {arabic.light_stem(arabic.normalize(k)) for k in (d["keywords"] or "").split(",") if k.strip() and " " not in k.strip()}
+    return out
+
+
+# أنظمة لا تسري إلا على جهات حكومية أو موظفيها، وألفاظها تشبه ألفاظ العلاقات الخاصة (إيجار، إخلاء، فصل)
+_GOVERNMENT_ONLY = {"نظام استئجار الدولة للعقار", "نظام الخدمة المدنية", "نظام الانضباط الوظيفي", "نظام التقاعد المدني",
+                    "نظام التقاعد العسكري", "نظام مجلس الخدمة المدنية", "نظام الرقابة المالية", "نظام وظائف مباشرة الأموال العامة"}
+_GOVERNMENT_RX = re.compile(r"حكوم|وزار|الدول[ةه]|بلدي|اماره|مدرس[ةه] عام|جه[ةه] عام|خدم[ةه] مدني|الخدم[ةه] المدني|قطاع عام|القطاع العام|موظف عام|عسكري|جندي|جيش|رقيب|ضابط")
+
+# وثائق فرعية ألفاظها ألفاظ عقد الإيجار نفسها، فتزاحم أحكامه ما لم يذكر السؤال موضوعها
+_SIDE_DOCUMENTS = {
+    "ضوابط تسلم المؤجر الأصول المنقولة": r"منقول|تمويل|تاجير سيار|سياره",
+    "جدول مخالفات الأحكام النظامية الخاصة بضبط العلاقة بين المؤجر والمستأجر": r"مخالف|غرام|عقوب|شكو[يى]|بلاغ",
+    "ضوابط تصحيح مخالفات الأحكام النظامية الخاصة بضبط العلاقة بين المؤجر والمستأجر": r"مخالف|غرام|عقوب|تصحيح",
+    "ضوابط صرف المكافآت التشجيعية للمبلغين عن مخالفات الأحكام النظامية الخاصة بضبط العلاقة بين المؤجر والمستأجر": r"مكاف|بلاغ|ابلغ|مبلغ عن",
+    "ضوابط النظر والبت في الاعتراضات على قيمة الأجرة الإجمالية المحددة للعقارات الشاغرة": r"شاغر|اعتر",
+}
+
+
+def in_scope(query_text: str, title: str) -> bool:
+    """لا يُستشهد بوثيقة فرعية إلا إذا ذكر السؤال موضوعها، ولا بنظام خاص بالجهات الحكومية إلا إذا ذكر السؤال جهة حكومية أو ذكر النظام نفسه."""
+    q = arabic.normalize(query_text)
+    if title in _SIDE_DOCUMENTS and not re.search(_SIDE_DOCUMENTS[title], q):
+        return False
+    return title not in _GOVERNMENT_ONLY or bool(_GOVERNMENT_RX.search(q)) or arabic.normalize(title) in q
+
+
+CLOSE = 0.75  # قرب المادة من معنى السؤال (نموذج المعنى المحلي)
+
+
+def topically_relevant(query_text: str, article: dict, topics: list | None = None) -> bool:
+    """بوابة صلة موضوعية قبل استخدام أي مادة في الإجابة (القسم 4 من الرسالة الثانية: الامتناع عند غياب السند).
+    تُقبل المادة إذا شاركت السؤال في مفهومين جوهريين على الأقل، أو في مفهوم واحد هو كلمة مميِّزة لمجال المادة
+    وغير مشتركة بين مجالين (مثل «إخلاء» للعقار). كلمة عامة أو ملتبسة واحدة لا تكفي («شركة» قد تعني صاحب العمل أو الشركة التجارية)."""
+    # النظام الذي يحكم الموضوع كُتب بغير ألفاظ السائل، فالمعيار فيه ألفاظ النظام في الموضوع نفسه
+    if terms := {w for t in topics or [] if article["title"] in t.laws for w in t.terms}:
+        words = set(arabic.tokens(article["text"]))
+        if len({arabic.light_stem(w) for w in terms} & words) >= 2:
+            return True
+    if article.get("closeness", 0) >= CLOSE and any(article["title"] in t.laws for t in topics or []):
+        return True  # كُتبت بغير ألفاظ السؤال وهي من أقرب المواد إلى معناه، ومن نظام يحكم موضوعه
+    concepts = substantive_overlap(query_text, article["text"])
+    if len(set(concepts)) >= 2:
+        return True
+    if len(set(concepts)) == 1:
+        if article.get("named_in_query"):
+            return True
+        kw = _domain_keyword_stems()
+        c = concepts[0]
+        owners = [code for code, ks in kw.items() if c in ks]
+        return owners == [article.get("domain_code")]
+    return False

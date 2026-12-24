@@ -1,0 +1,32 @@
+name: CI
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: فحص الأسرار
+        run: python scripts/check_secrets.py
+      - name: تثبيت الاعتماديات المثبتة
+        run: pip install -r requirements.lock
+      - name: فحص ثغرات الاعتماديات (pip-audit)
+        run: pip install pip-audit && pip-audit -r requirements.lock
+      - name: فحص ترجمة Python
+        run: python -m compileall -q app scripts tests
+      - name: فحص صياغة JavaScript
+        run: node --check static/app.js
+      - name: الاختبارات
+        run: python -m pytest -q -rs
+      - name: مجموعة التقييم القانونية (هيكلية)
+        run: python scripts/run_eval.py --strict-structure
