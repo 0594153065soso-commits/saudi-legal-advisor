@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from app import analysis, arabic, legal_registry as reg, library, plain_speech
+from app import analysis, arabic, legal_registry as reg, library, plain_speech, saudi_lexicon
 
 QUESTIONS = json.loads((Path(__file__).parent.parent / "eval" / "search_questions.json").read_text(encoding="utf-8"))
 
@@ -12,7 +12,10 @@ def _laws(text):
 
 
 def test_every_law_named_in_topics_is_in_the_library_list():
-    assert {law for t in plain_speech.TOPICS for law in t.laws} <= {t["title"] for t in reg.TARGETS}
+    # «نظام حقوق المؤلف» اسمه في الجريدة الرسمية، وفي قائمة الجمع باسمه القديم
+    known = {t["title"] for t in reg.TARGETS} | {"نظام حقوق المؤلف"}
+    assert {law for t in plain_speech.TOPICS for law in t.laws} <= known
+    assert {law for laws in saudi_lexicon.LAWS.values() for law in laws} <= known
 
 
 def test_everyday_questions_reach_their_topic():
@@ -22,8 +25,8 @@ def test_everyday_questions_reach_their_topic():
     assert "نظام الأحوال الشخصية" in _laws("زوجي ما يصرف علي")
 
 
-def test_questions_outside_the_law_have_no_topic():
-    assert not [s for s in QUESTIONS["off_topic"] if plain_speech.topics(s)]
+def test_questions_outside_the_law_get_no_source(client):
+    assert not [s for s in QUESTIONS["off_topic"] if analysis.retrieve(s, [])]
 
 
 def test_topic_sets_the_domain_even_when_a_word_points_elsewhere(client):

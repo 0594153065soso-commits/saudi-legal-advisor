@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import arabic
+from . import arabic, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -228,9 +228,17 @@ class SemanticIndex:
     def __init__(self):
         self._vecs: dict[int, dict[str, float]] | None = None
         self._idf: dict[str, float] = {}
+        self._speller: understand.Speller | None = None
 
     def invalidate(self):
-        self._vecs = None
+        self._vecs = self._speller = None
+
+    def speller(self) -> understand.Speller:
+        """مصحح إملاء كلماته الصحيحة هي كلمات المكتبة نفسها."""
+        if self._speller is None:
+            self._speller = understand.Speller(Counter(w for r in q("SELECT a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id")
+                                                       for w in arabic.normalize(r["text"]).split()))
+        return self._speller
 
     @staticmethod
     def _grams(text: str) -> Counter:
@@ -330,8 +338,19 @@ def article_for_viewer(article_id: int, user: dict | None) -> dict | None:
 
 
 TITLE_WEIGHT = 0.8  # سؤال فيه اسم النظام كله تقريباً
-LAW_WEIGHT = 1.8    # النظام الذي يحكم موضوع السؤال (app/plain_speech.py)
+LAW_WEIGHT = 1.8    # النظام الذي يحكم موضوع السؤال، عند أقوى دلالة (app/plain_speech.py وapp/saudi_lexicon.py)
+LAW_BONUS = 0.3     # يرفع مواده وإن كُتبت بغير ألفاظ السائل، والدلالة الصريحة أضعاف الظنية (تكعيب القوة)
 RARE_IN_TITLES = 6  # كلمة لا ترد إلا في أسماء قليلة («التدخين») تدل على النظام وحدها، بخلاف «العمل» و«الخاصة»
+
+
+def understand_question(text: str) -> understand.Understanding:
+    return understand.read(text, _INDEX.speller())
+
+
+def domains_of(titles: list[str]) -> list[str]:
+    if not titles:
+        return []
+    return [r["domain_code"] for r in q(f"SELECT DISTINCT domain_code FROM documents WHERE domain_code IS NOT NULL AND title IN ({','.join('?' * len(titles))})", tuple(titles))]
 
 
 def title_match(query: str, titles: set[str]) -> tuple[dict[str, float], set[str]]:
@@ -357,7 +376,10 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ."""
     toks = list(dict.fromkeys(arabic.tokens(query, expand=True)))
     topics = topics or []
-    laws = {law for t in topics for law in t.laws}
+    laws: dict[str, float] = {}
+    for t in topics:
+        for law in t.laws:
+            laws[law] = max(laws.get(law, 0), t.weight)
     titles, named = title_match(query, {r["title"] for r in q("SELECT DISTINCT title FROM documents")})
     toks = list(dict.fromkeys([arabic.light_stem(arabic.normalize(w)) for t in topics for w in t.terms] + toks))
     if not toks:
@@ -368,8 +390,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         params.append(domain)
     if domains_only:
         where += (f" AND (d.domain_code IS NULL OR d.domain_code IN ({','.join('?' * len(domains_only))})"
-                  f" OR d.title IN ({','.join('?' * len(laws | named))}))")
-        params.extend([*domains_only, *(laws | named)])
+                  f" OR d.title IN ({','.join('?' * len(laws.keys() | named))}))")
+        params.extend([*domains_only, *(laws.keys() | named)])
     if doc_type:
         where += " AND d.doc_type=?"
         params.append(doc_type)
@@ -421,7 +443,7 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         s *= 0.7 + 0.3 * min(cover / max(len(toks), 1) * 3, 1)
         s *= 1 + TITLE_WEIGHT * titles.get(r["title"], 0.0)
         if r["title"] in laws:
-            s *= LAW_WEIGHT
+            s = s * (1 + (LAW_WEIGHT - 1) * laws[r["title"]]) + LAW_BONUS * laws[r["title"]] ** 3
         if r["article_no"] == 0 and r["label"] == "الديباجة":
             s *= 0.5
         scored.append((s, aid))

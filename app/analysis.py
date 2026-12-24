@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from collections import Counter
 
 from . import arabic, library, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
@@ -34,10 +35,21 @@ def _is_negative(answer: str) -> bool:
 
 
 # ------------------------------------------------------------------ تصنيف المجال
+def read_question(text: str) -> tuple[str, list[plain_speech.Topic], bool]:
+    """السؤال مصحح الإملاء، والأنظمة التي يدل عليها كلامه، وهل هو خارج الأنظمة السعودية."""
+    meant = library.understand_question(text)
+    named = plain_speech.topics(meant.text) or plain_speech.topics(text)
+    if meant.outside or not (meant.legal or named):
+        return meant.text, [], True
+    return meant.text, named + [
+        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight) for law, weight in meant.laws.items()], False
+
+
 def classify(text: str) -> list[dict]:
+    text, topics, _ = read_question(text)
     toks = set(arabic.tokens(text, expand=True))
     norm = arabic.normalize(text)
-    topics = plain_speech.topics(text)
+    law_domains = library.domains_of([law for t in topics for law in t.laws if t.pattern is None][:3])
     out = []
     for d in q("SELECT code, name_ar, keywords, parent_id FROM domains WHERE parent_id IS NULL"):
         kws = [k.strip() for k in d["keywords"].split(",") if k.strip()]
@@ -48,7 +60,7 @@ def classify(text: str) -> list[dict]:
                 score += 2 if nk in norm else 0
             elif arabic.light_stem(nk) in toks or nk in toks:
                 score += 1
-        score += 3 * sum(t.domain == d["code"] for t in topics)
+        score += 3 * (sum(t.domain == d["code"] for t in topics) + (d["code"] in law_domains))
         if score:
             out.append({"code": d["code"], "name_ar": d["name_ar"], "score": score})
     out.sort(key=lambda x: -x["score"])
@@ -357,11 +369,24 @@ def external_quota_exceeded(user_id: int) -> str | None:
 
 
 # ------------------------------------------------------------------ التحليل الكامل
+def _varied(found: list[dict], limit: int = 8, per_document: int = 3) -> list[dict]:
+    """لا يأخذ نظام واحد كل النتائج إن كان للسؤال نظام ثانٍ يحكمه (الحادث: المرور ووثيقة التأمين)."""
+    taken = Counter()
+    first, rest = [], []
+    for r in found:
+        taken[r["document_id"]] += 1
+        (first if taken[r["document_id"]] <= per_document else rest).append(r)
+    keep = (first + rest)[:limit]
+    return [r for r in found if r in keep]
+
+
 def retrieve(query_text: str, domains: list[str], org_id: int | None = None) -> list[dict]:
     """المواد التي يُبنى عليها الجواب: بحث، ثم نطاق الوثيقة، ثم حد أدنى للدرجة، ثم صلة موضوعية."""
-    topics = plain_speech.topics(query_text)
-    found = library.search_articles(query_text, limit=24, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics)
-    found = [r for r in found if in_scope(query_text, r["title"])][:8]
+    query_text, topics, outside = read_question(query_text)
+    if outside:
+        return []
+    found = library.search_articles(query_text, limit=40, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics)
+    found = _varied([r for r in found if in_scope(query_text, r["title"])])
     return [r for r in found if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة" and topically_relevant(query_text, r, topics)]
 
 
