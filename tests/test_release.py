@@ -141,7 +141,7 @@ def test_upgrade_from_v6_database_keeps_data(tmp_path, monkeypatch):
     conn.commit()
     monkeypatch.setattr(db, "MIGRATIONS_DIR", ROOT / "app" / "migrations")
     applied = db.migrate(conn)
-    assert applied == ["005_legal_collection.sql", "006_release_hardening.sql", "007_auto_approval.sql", "008_publisher_name.sql"]
+    assert applied == ["005_legal_collection.sql", "006_release_hardening.sql", "007_auto_approval.sql", "008_publisher_name.sql", "009_amended_articles.sql"]
     for t, n in (("users", 1), ("documents", 1), ("document_versions", 1), ("audit_log", 1)):
         assert conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == n, f"فُقدت بيانات {t} عند الترقية"
     assert conn.execute("SELECT doc_class FROM documents").fetchone()[0] == "unclassified"

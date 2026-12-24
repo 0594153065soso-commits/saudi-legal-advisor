@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from . import arabic, article_guide, library, plain_speech
+from . import amended, arabic, article_guide, library, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -400,6 +400,13 @@ def search_page(text: str, limit: int = 10, org_id: int | None = None, **filters
         found = [r for r in found if r["named_in_query"] or (in_scope(meant, r["title"]) and topically_relevant(meant, r, topics))] or found
         found = _varied(found, limit)
     return found[:limit]
+
+
+def amended_near(text: str, org_id: int | None = None) -> list[dict]:
+    """المواد المعدلة غير المدمجة التي تخص السؤال، لصفحة البحث وحدها (app/amended.py)."""
+    meant, topics, _ = read_question(text)
+    laws = {law for t in topics for law in t.laws} | {law for law, _ in article_guide.wanted(meant)} | library.title_match(meant, amended.titles())[1]
+    return amended.related(meant, laws, org_id)
 
 
 def run_analysis(case: dict, user: dict) -> dict:

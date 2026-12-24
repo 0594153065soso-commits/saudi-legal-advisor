@@ -234,7 +234,14 @@ def _in_order(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
     return [parts[i] for i in order]
 
 
-def extract(html_bytes: bytes) -> tuple[str, dict] | None:
+def amended(html_bytes: bytes) -> list[dict]:
+    """المواد التي حُجب نصها: متنها كما في الصفحة (وهو النص قبل التعديل) ونصوص تعديلاتها بترتيبها، للاطلاع لا للاستشهاد."""
+    hidden: list[dict] = []
+    extract(html_bytes, hidden)
+    return hidden
+
+
+def extract(html_bytes: bytes, hidden: list[dict] | None = None) -> tuple[str, dict] | None:
     """نص النظام من صفحة هيئة الخبراء مع إحصاء ما دُمج وما حُجب. None إن لم تكن الصفحة بهذا التركيب."""
     page = _Page()
     page.feed(re.sub(r"<!\[(?!CDATA\[)[^>]*>", "", html_bytes.decode("utf-8", "replace")))
@@ -256,6 +263,9 @@ def extract(html_bytes: bytes) -> tuple[str, dict] | None:
         if out and out[-1] == (article, text):  # الصفحة تكرر المادة نفسها بنصها حرفياً
             continue
         stats[how] += 1
+        if how == "unmerged" and hidden is not None:
+            hidden.append({"label": re.match(r"[^:]*", article)[0].strip(), "old_text": _clean(item["body"]),
+                           "notes": [n for n in map(_clean, item["amendments"]) if n]})
         out.append((article, text))
     # صفحة تلصق المادة التالية بنصها في ذيل ما قبلها ثم تعرضها مستقلة: يُحذف الملصق إن طابقها حرفياً
     for i, (following, text) in enumerate(out[1:]):

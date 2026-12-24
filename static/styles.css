@@ -119,3 +119,7 @@ th { color: var(--muted); font-weight: 600; }
   .card { box-shadow: none; border-color: #ccc; break-inside: avoid; }
   main { padding: 0; }
 }
+.amended-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.amended-cols > div { background: var(--surface-2); border-radius: var(--radius); padding: 10px 14px; min-width: 0; }
+.amended-cols p { white-space: pre-line; overflow-wrap: anywhere; }
+@media (max-width: 700px) { .amended-cols { grid-template-columns: 1fr; } }
