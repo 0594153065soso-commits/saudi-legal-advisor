@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 from . import auto_approval, legal_registry as reg
-from . import boe, library, pdf_articles, pdf_layout
+from . import boe, gazette_amend, library, pdf_articles, pdf_layout
 from .db import q, q1, rows, tx
 
 USER_AGENT = "SaudiLegalAdvisorCollector/0.1 (+official-sources-indexing; respects robots.txt)"
@@ -239,6 +239,22 @@ def not_started(g: dict | None) -> list[str]:
     return [f"لم يثبت بدء العمل به: يبدأ قرابة {g['starts_about']} بحسب نصه وتاريخ إضافته إلى الموقع"]
 
 
+def _merge_decree(text: str, url: str, fetch, run_id: str, source_id: int, target_id: int) -> tuple[str, dict] | None:
+    """يجلب قرار التعديل من الموقع نفسه ويدمجه. None إن تعذر الجلب أو لم تُعرف كل المواد التي يمسها."""
+    if not robots_allows(url, fetch, run_id, source_id, target_id):
+        return None
+    try:
+        r = fetch(url)
+    except FetchError as e:
+        _log(run_id, "download", url, e.outcome, source_id=source_id, target_id=target_id, detail=e.detail)
+        return None
+    ok = r.status < 400 and _host_in(r.headers.get("final_host") or urlparse(url).hostname, GAZETTE_DOMAIN)
+    _log(run_id, "download", url, "ok" if ok else "http_error", source_id=source_id, target_id=target_id, http_status=r.status,
+         nbytes=len(r.content), digest=hashlib.sha256(r.content).hexdigest(), detail="قرار تعديل")
+    decree = parse_gazette(html_to_text(r.content)) if ok else None
+    return gazette_amend.apply(text, decree["text"]) if decree else None
+
+
 def effective_date(text: str, published: dt.date) -> str | None:
     """تقدير بدء العمل كما يذكره آخر النص: «يعمل به بعد (مائة وثمانين) يوماً من تاريخ نشره». إن لم تُقرأ الصيغة يعيد None (لا تخمين)."""
     t = re.sub(r"[\u064B-\u0652\u200e\u200f]", "", text)[-1500:].replace("ة", "ه")
@@ -392,8 +408,14 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
         text = pdf_articles.in_order(text, quotes_parent_law=url in reg.QUOTES_PARENT_LAW)
     page_text = html_to_text(r.content) if mime == "text/html" else text
     gazette = parse_gazette(page_text) if src["allowed_domain"] == GAZETTE_DOMAIN and mime == "text/html" else None
+    amendment, amended_note = reg.KNOWN_LATER_AMENDMENTS.get(url), ""
     if gazette:
         text = gazette["text"]
+        if amendment and (merged := _merge_decree(text, amendment, fetch, run_id, src["id"], target_id)):
+            (text, how) = merged
+            amended_note = (f" دُمج فيه قرار التعديل المنشور في {amendment}: "
+                            f"{how['merged'] + how['deleted'] + how['added']} مادة عُدلت أو أضيفت، و{how['unmerged']} حُجب نصها لتعذر الدمج.")
+            amendment = None
     boe_stats, boe_blockers = None, []
     if src["allowed_domain"] == BOE_DOMAIN and mime == "text/html":
         parsed = boe.extract(r.content)
@@ -405,7 +427,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
             boe_blockers = ["صفحة فيها تعديلات ولم يُعرف تركيبها، ومتن المادة المعدلة هو نصها القديم"]
     meta = {
         "title": gazette["title"] if gazette else t["title"],
-        "status_evidence": gazette_evidence(gazette) if gazette else reg.CONSOLIDATED_WITH_WARNING.get(url),
+        "status_evidence": gazette_evidence(gazette) + amended_note if gazette else reg.CONSOLIDATED_WITH_WARNING.get(url),
         "doc_type": t["expected_doc_type"],
         "issuer": "لم تُحدد — يحددها المراجع من نص الوثيقة", "source_id": src["id"],
         "domain_code": q1("SELECT case_domain_code FROM legal_sectors WHERE code=?", (t["sector_code"],))["case_domain_code"],
@@ -424,7 +446,6 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     if err:
         library.set_extraction_quality(vid, "poor", err)
     # قرار المالك D1: اعتماد آلي من المصدر الرسمي بشروط صارمة، وإلا يبقى قيد المراجعة مع السبب
-    amendment = reg.KNOWN_LATER_AMENDMENTS.get(url)
     auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest,
                                   blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette) + boe_blockers
                                   + (["ملف PDF يحتاج مستخرج التخطيط (requirements-collect.txt)؛ المستخرج العام يعكس حروفه"]
