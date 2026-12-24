@@ -55,6 +55,9 @@ class RecordingFetcher:
         (self.dir / MANIFEST).write_text(json.dumps(self.manifest, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
+INDEX_FILES = {"boe-index.json", "boe-matches.json", "other-links.json", "list.json", "moj-map.json", "left-out.json"}
+
+
 def _safe_unzip(zpath: Path) -> Path:
     """يفك حزمة مضغوطة بأمان: لا يقبل إلا manifest.json وملفات files/<sha256>، بلا مسارات خارجية."""
     import re
@@ -65,7 +68,7 @@ def _safe_unzip(zpath: Path) -> Path:
     with zipfile.ZipFile(zpath) as z:
         names = [n for n in z.namelist() if not n.endswith("/")]
         # فهارس العناوين ترافق الحزمة للاطلاع فقط ولا تُستخرج
-        names = [n for n in names if n.rsplit("/", 1)[-1] not in ("boe-index.json", "boe-matches.json", "other-links.json")]
+        names = [n for n in names if n.rsplit("/", 1)[-1] not in INDEX_FILES]
         bad = [n for n in names if not ok.match(n)]
         if bad:
             raise ValueError(f"ملفات غير متوقعة في الحزمة: {bad[:3]}")

@@ -181,6 +181,15 @@ def test_bundle_zip_rejects_unexpected_paths(tmp_path):
         bundle.ReplayFetcher(zp)
 
 
+def test_bundle_zip_ignores_its_index_files(tmp_path):
+    zp = tmp_path / "b.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("manifest.json", json.dumps({"format": bundle.FORMAT, "entries": {}}))
+        for name in bundle.INDEX_FILES:
+            z.writestr(name, "{}")
+    assert bundle.ReplayFetcher(zp)
+
+
 def test_record_urls_follows_own_pdfs_only_and_resumes(client, tmp_path):
     base = "https://mc.gov.sa/ar/"
     body = ('<html><body><a href="/files/a b.pdf">1</a><a href="https://mc.gov.sa/files/c.pdf?v=1">2</a>'
