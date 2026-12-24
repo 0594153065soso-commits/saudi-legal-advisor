@@ -1,10 +1,11 @@
 """فهم الكلام العامي داخل التطبيق: الإملاء، والتصريف، والقاموس، وأقرب المواقف، والامتناع. بلا شبكة."""
 import socket
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
-from app import analysis, understand
+from app import analysis, meaning, plain_speech, understand
 from app.understand import Speller, forms
 
 SPELLER = Speller(Counter())
@@ -81,3 +82,33 @@ def test_understanding_a_question_opens_no_connection(monkeypatch):
 def test_two_laws_share_the_results():
     rows = [{"document_id": 1, "id": i} for i in range(9)] + [{"document_id": 2, "id": 9}]
     assert {r["document_id"] for r in analysis._varied(rows)} == {1, 2} and len(analysis._varied(rows)) == 8
+
+
+# ---------------------------------------------------------------- نموذج المعنى المحلي (اختياري)
+def test_search_works_without_the_model(client):
+    assert meaning.model() is None and meaning.other_subject("كيف الجو") == 0.0
+    assert meaning.Library([(1, "نظام", "نص")]).ask("سؤال") == ({}, {})
+    assert analysis.retrieve("فصلوني من الشغل بدون سبب", ["labor"])
+
+
+def test_model_evidence_adds_a_law_the_words_did_not_name():
+    said = lambda text: ({"نظام اصطناعي": 9.0}, {7: 0.9})
+    got = understand.read("كلام السائل عن الموضوع", SPELLER, said, lambda text: -0.05)
+    assert "نظام اصطناعي" in got.laws and got.closeness == {7: 0.9} and not got.outside
+
+
+def test_a_question_closer_to_other_subjects_gets_no_source():
+    said = lambda text: ({"نظام اصطناعي": 9.0}, {7: 0.9})
+    assert understand.read("ابي هديه حلوه", SPELLER, said, lambda text: 0.05).outside
+
+
+def test_close_article_is_accepted_only_from_a_law_that_governs_the_topic():
+    art = {"title": "نظام اصطناعي", "domain_code": None, "text": "نص بألفاظ أخرى تماماً", "closeness": 0.9}
+    topic = plain_speech.Topic(None, None, ("لفظ",), ("نظام اصطناعي",), 0.8)
+    assert analysis.topically_relevant("كلام السائل", art, [topic])
+    assert not analysis.topically_relevant("كلام السائل", art, []) and not analysis.topically_relevant("كلام السائل", {**art, "closeness": 0.3}, [topic])
+
+
+def test_the_app_never_downloads_the_model():
+    source = (Path(understand.__file__).parent / "meaning.py").read_text(encoding="utf-8")
+    assert not any(word in source for word in ("httpx", "requests", "urllib", "from_pretrained"))

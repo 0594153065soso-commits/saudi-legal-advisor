@@ -35,14 +35,14 @@ def _is_negative(answer: str) -> bool:
 
 
 # ------------------------------------------------------------------ تصنيف المجال
-def read_question(text: str) -> tuple[str, list[plain_speech.Topic], bool]:
-    """السؤال مصحح الإملاء، والأنظمة التي يدل عليها كلامه، وهل هو خارج الأنظمة السعودية."""
+def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, float] | None]:
+    """السؤال مصحح الإملاء، والأنظمة التي يدل عليها كلامه، وقرب المواد من معناه. None بدل القرب: السؤال خارج الأنظمة السعودية."""
     meant = library.understand_question(text)
     named = plain_speech.topics(meant.text) or plain_speech.topics(text)
     if meant.outside or not (meant.legal or named):
-        return meant.text, [], True
+        return meant.text, [], None
     return meant.text, named + [
-        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight) for law, weight in meant.laws.items()], False
+        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight) for law, weight in meant.laws.items()], meant.closeness
 
 
 def classify(text: str) -> list[dict]:
@@ -382,10 +382,10 @@ def _varied(found: list[dict], limit: int = 8, per_document: int = 3) -> list[di
 
 def retrieve(query_text: str, domains: list[str], org_id: int | None = None) -> list[dict]:
     """المواد التي يُبنى عليها الجواب: بحث، ثم نطاق الوثيقة، ثم حد أدنى للدرجة، ثم صلة موضوعية."""
-    query_text, topics, outside = read_question(query_text)
-    if outside:
+    query_text, topics, closeness = read_question(query_text)
+    if closeness is None:
         return []
-    found = library.search_articles(query_text, limit=40, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics)
+    found = library.search_articles(query_text, limit=40, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics, closeness=closeness)
     found = _varied([r for r in found if in_scope(query_text, r["title"])])
     return [r for r in found if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة" and topically_relevant(query_text, r, topics)]
 
@@ -701,7 +701,7 @@ def _domain_keyword_stems() -> dict[str, set[str]]:
 # أنظمة لا تسري إلا على جهات حكومية أو موظفيها، وألفاظها تشبه ألفاظ العلاقات الخاصة (إيجار، إخلاء، فصل)
 _GOVERNMENT_ONLY = {"نظام استئجار الدولة للعقار", "نظام الخدمة المدنية", "نظام الانضباط الوظيفي", "نظام التقاعد المدني",
                     "نظام التقاعد العسكري", "نظام مجلس الخدمة المدنية", "نظام الرقابة المالية", "نظام وظائف مباشرة الأموال العامة"}
-_GOVERNMENT_RX = re.compile(r"حكوم|وزار|الدول[ةه]|بلدي|اماره|مدرس[ةه] عام|جه[ةه] عام|خدم[ةه] مدني|الخدم[ةه] المدني|قطاع عام|القطاع العام|موظف عام|عسكري")
+_GOVERNMENT_RX = re.compile(r"حكوم|وزار|الدول[ةه]|بلدي|اماره|مدرس[ةه] عام|جه[ةه] عام|خدم[ةه] مدني|الخدم[ةه] المدني|قطاع عام|القطاع العام|موظف عام|عسكري|جندي|جيش|رقيب|ضابط")
 
 # وثائق فرعية ألفاظها ألفاظ عقد الإيجار نفسها، فتزاحم أحكامه ما لم يذكر السؤال موضوعها
 _SIDE_DOCUMENTS = {
@@ -721,6 +721,9 @@ def in_scope(query_text: str, title: str) -> bool:
     return title not in _GOVERNMENT_ONLY or bool(_GOVERNMENT_RX.search(q)) or arabic.normalize(title) in q
 
 
+CLOSE = 0.75  # قرب المادة من معنى السؤال (نموذج المعنى المحلي)
+
+
 def topically_relevant(query_text: str, article: dict, topics: list | None = None) -> bool:
     """بوابة صلة موضوعية قبل استخدام أي مادة في الإجابة (القسم 4 من الرسالة الثانية: الامتناع عند غياب السند).
     تُقبل المادة إذا شاركت السؤال في مفهومين جوهريين على الأقل، أو في مفهوم واحد هو كلمة مميِّزة لمجال المادة
@@ -730,6 +733,8 @@ def topically_relevant(query_text: str, article: dict, topics: list | None = Non
         words = set(arabic.tokens(article["text"]))
         if len({arabic.light_stem(w) for w in terms} & words) >= 2:
             return True
+    if article.get("closeness", 0) >= CLOSE and any(article["title"] in t.laws for t in topics or []):
+        return True  # كُتبت بغير ألفاظ السؤال وهي من أقرب المواد إلى معناه، ومن نظام يحكم موضوعه
     concepts = substantive_overlap(query_text, article["text"])
     if len(set(concepts)) >= 2:
         return True

@@ -1,6 +1,7 @@
 """يقيس وصول الأسئلة العامية إلى نظامها على مكتبة حقيقية، والامتناع عن الأسئلة التي لا سند لها. محلي بالكامل.
 
 DATABASE_PATH=... STRICT_SOURCES=true python scripts/eval_search.py [dev|held_out|fresh|blind|tune ...]
+python scripts/eval_search.py --final [--details]  # أسئلة كُتبت بعد تجميد البحث
 python scripts/eval_search.py --sealed            # المجموعة المختومة: العدد فقط، بلا تفاصيل، حتى لا يُضبط البحث عليها
 """
 from __future__ import annotations
@@ -60,17 +61,17 @@ def measure(cases: list[dict], details: bool, change=lambda s: s) -> tuple[int, 
 
 
 def main() -> None:
-    sealed = json.loads((ROOT / "eval" / "search_sealed.json").read_text(encoding="utf-8"))
+    sealed = json.loads((ROOT / "eval" / ("search_final.json" if "--final" in sys.argv else "search_sealed.json")).read_text(encoding="utf-8"))
     data = json.loads((ROOT / "eval" / "search_questions.json").read_text(encoding="utf-8"))
     args = sys.argv[1:]
     ask("تجربة")  # بناء الفهرس خارج حساب الزمن
     started, asked = time.time(), 0
-    if "--sealed" in args:
+    if "--sealed" in args or "--final" in args:
         cases = sealed["sealed"]
         for name, change in (("كما كُتبت", lambda s: s), ("بأخطاء إملائية", misspell)):
             reached, first = measure(cases, "--details" in args, change)
             asked += len(cases)
-            print(f"== المختومة {name}: وصل {reached} من {len(cases)}، وأول نتيجة صحيحة في {first}")
+            print(f"== {name}: وصل {reached} من {len(cases)}، وأول نتيجة صحيحة في {first}")
         silent = sum(not ask(q) for q in sealed["abstain"])
         asked += len(sealed["abstain"])
         print(f"== امتنع عن {silent} من {len(sealed['abstain'])} سؤالاً لا سند له في المكتبة")

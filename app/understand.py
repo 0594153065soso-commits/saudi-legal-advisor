@@ -15,6 +15,9 @@ from . import arabic, question_bank, saudi_lexicon as lexicon
 ENOUGH = 0.55      # مجموع دلالة الكلمات على نظام حتى يُرجَّح: كلمة صريحة أو كلمتان متوسطتان
 NEAR_TOP = 0.65    # ما دون هذه النسبة من أقوى نظام يُهمل
 MAX_LAWS = 5
+MODEL_FROM, MODEL_SLOPE = 3.0, 0.15
+OTHER_SUBJECT = 0.0       # السؤال أقرب إلى كلام غير نظامي منه إلى موقف قانوني
+UNSURE = -0.036           # بينهما، فلا يُجاب إلا بلفظ نظامي أو كلمة من القاموس
 WINDOW = 12        # كلمات المقطع الواحد عند قراءة وصف طويل
 SIMILAR = 0.20     # قرب من موقف معروف دونه لا يُعتد به
 KNOWN_WORD = 3     # كلمة وردت بهذا العدد في المكتبة صحيحة، فلا تُصحح
@@ -28,6 +31,7 @@ class Understanding(NamedTuple):
     corrections: dict[str, str]    # ما صُحح من الكلمات
     legal: bool                    # في السؤال لفظ نظامي أو دلالة على نظام
     outside: bool                  # سؤال عن نظام دولة أخرى أو عن غير الأنظمة، فلا سند له في المكتبة
+    closeness: dict[int, float]    # قرب المواد من معنى السؤال (نموذج المعنى إن وُجد)
 
 
 # ---------------------------------------------------------------- رد الكلمة إلى أصلها
@@ -134,6 +138,9 @@ class Speller:
     def _nearest(self, word: str) -> str:
         if _recognised(word, self.library):
             return word
+        for i in range(1, len(word)):  # حرف مكرر سهواً: «قضيية»
+            if word[i] == word[i - 1] and len(word) > 4 and _recognised(word[:i] + word[i + 1:], self.library):
+                return word[:i] + word[i + 1:]
         best: tuple[float, str] | None = None
         for p, core, s in forms(word):
             if len(p) + len(s) > 4:
@@ -260,7 +267,12 @@ def _phrase_hits(words: list[str]) -> tuple[list[lexicon.Entry], set[int]]:
     return found, used
 
 
-def read(question: str, speller: Speller) -> Understanding:
+def _model_weight(evidence: float) -> float:
+    """دلالة نموذج المعنى (app/meaning.py) بعد ردها إلى ميزان القاموس."""
+    return min(0.85, max(0.0, (evidence - MODEL_FROM) * MODEL_SLOPE))
+
+
+def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_subject=lambda text: 0.0) -> Understanding:
     original = arabic.normalize(question).split()
     fixed = [speller.fix(w) for w in original]
     text = " ".join(fixed)
@@ -284,6 +296,12 @@ def read(question: str, speller: Speller) -> Understanding:
         if weight := _meaning_weight(sim):
             missing[law] = missing.get(law, 1.0) * (1 - weight)
             terms[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
+    by_words = 1 - min(missing.values(), default=1.0)
+    by_model, closeness = meaning(text)
+    for law, evidence in by_model.items():
+        if weight := _model_weight(evidence):
+            missing[law] = missing.get(law, 1.0) * (1 - weight)
+            terms[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
     scores = {law: 1 - m for law, m in missing.items()}
     top = max(scores.values(), default=0)
     strong = sorted((law for law, s in scores.items() if s >= ENOUGH and s >= NEAR_TOP * top), key=lambda law: -scores[law])
@@ -292,6 +310,9 @@ def read(question: str, speller: Speller) -> Understanding:
     laws = {law: round(scores[law], 3) for law in strong if scores[law] >= limit}
     # يخص الأسئلة القصيرة: وصف قضية طويل قد يذكر بلداً أو كلمة «أفضل» عرضاً
     asked = " ".join(original)
-    outside = len(original) <= SHORT and (bool(_FOREIGN.search(asked)) and not _HERE.search(asked) or bool(_NOT_LEGAL.search(asked)) and top < SURE)
+    outside = len(original) <= SHORT and (bool(_FOREIGN.search(asked)) and not _HERE.search(asked) or bool(_NOT_LEGAL.search(asked)) and by_words < SURE)
+    other = other_subject(text) if len(original) <= SHORT else -1.0
+    cue = bool(_LEGAL_CUE.search(asked)) or len(original) > SHORT
+    outside = outside or other > OTHER_SUBJECT and by_words < SURE or other > UNSURE and by_words < ENOUGH and not cue
     return Understanding(text, {} if outside else laws, {law: terms[law] for law in laws}, {a: b for a, b in zip(original, fixed) if a != b},
-                         bool(laws) or bool(_LEGAL_CUE.search(asked)) or len(original) > SHORT, outside)
+                         bool(laws) or cue, outside, closeness)

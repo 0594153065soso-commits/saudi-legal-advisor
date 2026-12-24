@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import arabic, understand
+from . import arabic, meaning, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -229,9 +229,15 @@ class SemanticIndex:
         self._vecs: dict[int, dict[str, float]] | None = None
         self._idf: dict[str, float] = {}
         self._speller: understand.Speller | None = None
+        self._meaning: meaning.Library | None = None
 
     def invalidate(self):
-        self._vecs = self._speller = None
+        self._vecs = self._speller = self._meaning = None
+
+    def meaning(self) -> meaning.Library:
+        if self._meaning is None:
+            self._meaning = meaning.Library(current_articles() if meaning.model() else [])
+        return self._meaning
 
     def speller(self) -> understand.Speller:
         """مصحح إملاء كلماته الصحيحة هي كلمات المكتبة نفسها."""
@@ -339,12 +345,17 @@ def article_for_viewer(article_id: int, user: dict | None) -> dict | None:
 
 TITLE_WEIGHT = 0.8  # سؤال فيه اسم النظام كله تقريباً
 LAW_WEIGHT = 1.8    # النظام الذي يحكم موضوع السؤال، عند أقوى دلالة (app/plain_speech.py وapp/saudi_lexicon.py)
+MEANING_WEIGHT = 0.4  # قرب المادة من معنى السؤال بالنموذج المحلي (app/meaning.py)، صفر بلا نموذج
 LAW_BONUS = 0.3     # يرفع مواده وإن كُتبت بغير ألفاظ السائل، والدلالة الصريحة أضعاف الظنية (تكعيب القوة)
 RARE_IN_TITLES = 6  # كلمة لا ترد إلا في أسماء قليلة («التدخين») تدل على النظام وحدها، بخلاف «العمل» و«الخاصة»
 
 
+def current_articles() -> list[tuple[int, str, str]]:
+    return [(r["id"], r["title"], r["text"]) for r in q("SELECT a.id, d.title, a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id")]
+
+
 def understand_question(text: str) -> understand.Understanding:
-    return understand.read(text, _INDEX.speller())
+    return understand.read(text, _INDEX.speller(), _INDEX.meaning().ask, meaning.other_subject)
 
 
 def domains_of(titles: list[str]) -> list[str]:
@@ -372,7 +383,8 @@ def title_match(query: str, titles: set[str]) -> tuple[dict[str, float], set[str
 def search_articles(query: str, *, limit: int = 8, domain: str | None = None, doc_type: str | None = None,
                     status: str | None = None, org_id: int | None = None, include_unapproved: bool = False,
                     include_drafts: bool = False, domains_boost: list[str] | None = None,
-                    domains_only: list[str] | None = None, topics: list | None = None) -> list[dict]:
+                    domains_only: list[str] | None = None, topics: list | None = None,
+                    closeness: dict[int, float] | None = None) -> list[dict]:
     """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ."""
     toks = list(dict.fromkeys(arabic.tokens(query, expand=True)))
     topics = topics or []
@@ -426,10 +438,11 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         bm = {}
     sem = _INDEX.query(" ".join(toks) + " " + query, set(eligible) if include_unapproved is False else None)
     sem = {k: v for k, v in sem.items() if k in eligible}
+    closeness = {k: v for k, v in (closeness or {}).items() if k in eligible}
     max_bm = max(bm.values(), default=0) or 1.0
     scored = []
-    for aid in set(bm) | set(sem) | exact:
-        s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0)
+    for aid in set(bm) | set(sem) | set(closeness) | exact:
+        s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0) + MEANING_WEIGHT * closeness.get(aid, 0)
         if aid in exact:
             s = max(s, 0.5) + 1.0   # طلب صريح لمادة بعينها يتقدم على التشابه
         r = eligible[aid]
@@ -453,6 +466,7 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         r = dict(eligible[aid])
         r.pop("norm_text")
         r["score"] = round(s, 4)
+        r["closeness"] = closeness.get(aid, 0)
         r["named_in_query"] = r["title"] in named
         r["match_reasons"] = _match_reasons(r, toks, aid in exact, ref, bm.get(aid, 0) > 0, sem.get(aid, 0) > 0, domains_boost)
         out.append(r)
