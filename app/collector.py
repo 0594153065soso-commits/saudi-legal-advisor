@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 from . import auto_approval, legal_registry as reg
-from . import boe, library, pdf_layout
+from . import boe, library, pdf_articles, pdf_layout
 from .db import q, q1, rows, tx
 
 USER_AGENT = "SaudiLegalAdvisorCollector/0.1 (+official-sources-indexing; respects robots.txt)"
@@ -388,6 +388,8 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     text, method, err = extract(mime, fname, r.content)
     if err:
         _log(run_id, "extract", url, "extract_failed", source_id=src["id"], target_id=target_id, detail=err)
+    if method == "pdf-layout" and t["expected_class"] in auto_approval.ARTICLE_CLASSES:
+        text = pdf_articles.in_order(text, quotes_parent_law=url in reg.QUOTES_PARENT_LAW)
     page_text = html_to_text(r.content) if mime == "text/html" else text
     gazette = parse_gazette(page_text) if src["allowed_domain"] == GAZETTE_DOMAIN and mime == "text/html" else None
     if gazette:

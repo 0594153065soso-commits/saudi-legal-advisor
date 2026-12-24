@@ -102,6 +102,7 @@ SOURCE_KIND_BY_DOMAIN = {
 }
 
 BOE = "laws.boe.gov.sa"
+URL_HRSD_LABOR_REG = "https://www.hrsd.gov.sa/sites/default/files/2025-04/%D8%A7%D9%84%D9%84%D8%A7%D8%A6%D8%AD%D8%A9%20%D8%A7%D9%84%D8%AA%D9%86%D9%81%D9%8A%D8%B0%D9%8A%D8%A9%20%D9%84%D9%86%D8%B8%D8%A7%D9%85%20%D8%A7%D9%84%D8%B9%D9%85%D9%84%20%D9%88%D9%85%D9%84%D8%AD%D9%82%D8%A7%D8%AA%D9%87%D8%A7.pdf"
 _ZATCA = "https://zatca.gov.sa/ar/RulesRegulations/Taxes/Documents/"
 
 
@@ -177,7 +178,7 @@ BOE_DISCOVERED = {
     "نظام مجلس الوزراء": _BOE + "93e87aa7-f344-4711-b97c-a9a700f1662b/1",
     "نظام الاستثمار التعديني": _BOE + "9560f620-e77e-476c-b9ea-abdd00b87480/1",
     "نظام مكافحة التزوير": _BOE + "c1878d16-7ce0-4710-993b-a9a700f17ac5/1",  # النظام الجزائي لجرائم التزوير 1435هـ، ألغى نظام 1380هـ
-    "نظام نزع ملكية العقارات للمنفعة العامة ووضع اليد المؤقت على العقار": _BOE + "3c547223-8703-41cf-a850-b35c00d3ab9a/1",  # للمصلحة العامة، 1447هـ
+    "نظام نزع ملكية العقارات للمصلحة العامة ووضع اليد المؤقت على العقارات": _BOE + "3c547223-8703-41cf-a850-b35c00d3ab9a/1",  # للمصلحة العامة، 1447هـ
     # من فهرس الهيئة نفسه (2026-12-23)، النسخة السارية وحدها. ستة منها اسمها الرسمي لدى الهيئة أحدث من اسم الهدف
     "نظام مجلس الشورى": _BOE + "b5cf540a-e6ac-426a-b348-a9a700f163de/1",
     "نظام المناطق": _BOE + "93f81644-fbbc-49ca-b33c-a9a700f16701/1",
@@ -264,7 +265,7 @@ TARGETS = [
     T("أدلة منصة إيجار وشروط عقد الإيجار الموحد المنشورة", "real_estate", 2, "service_guide", "guide", origin="prompt", domain="ejar.sa"),
     T("قرارات وأدلة الهيئة العامة للعقار المنشورة", "real_estate", 2, "decision_circular", "decision", origin="prompt", domain="rega.gov.sa"),
     T("نظام تطبيق كود البناء السعودي", "municipal", 2), T("نظام إجراءات التراخيص البلدية", "municipal", 2),
-    T("نظام نزع ملكية العقارات للمنفعة العامة ووضع اليد المؤقت على العقار", "municipal", 3),
+    T("نظام نزع ملكية العقارات للمصلحة العامة ووضع اليد المؤقت على العقارات", "municipal", 3),
     # الشركات والأعمال
     T("نظام الشركات", "commerce", 1), T("اللائحة التنفيذية لنظام الشركات", "commerce", 1, "regulation", "exec_reg", origin="prompt"),
     T("نظام السجل التجاري", "commerce", 1), T("نظام الأسماء التجارية", "commerce", 2), T("نظام الامتياز التجاري", "commerce", 2),
@@ -278,7 +279,7 @@ TARGETS = [
     T("نظام براءات الاختراع والتصميمات التخطيطية للدارات المتكاملة والأصناف النباتية والنماذج الصناعية", "consumer", 3),
     # العمل
     T("نظام العمل", "labor", 1), T("اللائحة التنفيذية لنظام العمل", "labor", 1, "regulation", "exec_reg", domain="hrsd.gov.sa",
-      url="https://www.hrsd.gov.sa/sites/default/files/2025-04/%D8%A7%D9%84%D9%84%D8%A7%D8%A6%D8%AD%D8%A9%20%D8%A7%D9%84%D8%AA%D9%86%D9%81%D9%8A%D8%B0%D9%8A%D8%A9%20%D9%84%D9%86%D8%B8%D8%A7%D9%85%20%D8%A7%D9%84%D8%B9%D9%85%D9%84%20%D9%88%D9%85%D9%84%D8%AD%D9%82%D8%A7%D8%AA%D9%87%D8%A7.pdf"),
+      url=URL_HRSD_LABOR_REG),
     T("نظام التأمينات الاجتماعية", "labor", 1), T("نظام التأمين ضد التعطل عن العمل", "labor", 2, origin="prompt"),
     T("نظام العمل التطوعي", "labor", 4), T("لائحة العمالة المنزلية ومن في حكمهم", "labor", 2, "regulation", "org_reg"),
     T("أدلة وسياسات وزارة الموارد البشرية المنشورة (حماية الأجور، العمل المرن، العمل عن بعد، التسوية الودية)", "labor", 2, "service_guide", "guide", origin="prompt", domain="hrsd.gov.sa"),
@@ -351,7 +352,7 @@ UQN_DISCOVERED = {
     "نظام الوساطة العقارية": _UQN + "19752", "اللائحة التنفيذية لنظام الوساطة العقارية": _UQN + "21268",
     "نظام استئجار الدولة للعقار": _UQN + "19844",
     "تنظيم البيع على الخارطة (بيع أو تأجير مشروعات عقارية على الخارطة)": _UQN + "24327",
-    "نظام نزع ملكية العقارات للمنفعة العامة ووضع اليد المؤقت على العقار": _UQN + "27461",
+    "نظام نزع ملكية العقارات للمصلحة العامة ووضع اليد المؤقت على العقارات": _UQN + "27461",
     "نظام الشركات": _UQN + "19697", "اللائحة التنفيذية لنظام الشركات": _UQN + "21325",
     "نظام السجل التجاري": _UQN + "26565", "نظام الأسماء التجارية": _UQN + "26566", "نظام الاستثمار": _UQN + "25337",
     "نظام حماية حقوق المؤلف": _UQN + "28845",
@@ -468,16 +469,36 @@ GAZETTE_WITH_WARNING |= GAZETTE_START_UNREAD
 
 # وثائق محددة من مواقع الجهات نفسها (روابط من بحث مقيد بنطاق الجهة، 2026-12-23)
 _IA = "https://www.ia.gov.sa/Regulations/"
+URL_IA_MOTOR = _IA + "%D8%A7%D9%84%D9%88%D8%AB%D9%8A%D9%82%D8%A9%20%D8%A7%D9%84%D9%85%D9%88%D8%AD%D8%AF%D8%A9%20%D9%84%D9%84%D8%AA%D8%A3%D9%85%D9%8A%D9%86%20%D8%A7%D9%84%D8%A5%D9%84%D8%B2%D8%A7%D9%85%D9%8A%20%D8%B9%D9%84%D9%89%20%D8%A7%D9%84%D9%85%D8%B1%D9%83%D8%A8%D8%A7%D8%AA.pdf"
+URL_IA_MOTOR_FULL = _IA + "%D9%82%D9%88%D8%A7%D8%B9%D8%AF%20%D8%A7%D9%84%D8%AA%D8%A7%D9%85%D9%8A%D9%86%20%D8%A7%D9%84%D8%B4%D8%A7%D9%85%D9%84%20%D9%84%D9%84%D9%85%D8%B1%D9%83%D8%A8%D8%A7%D8%AA.pdf"
 TARGETS += [
     T("الوثيقة الموحدة للتأمين الإلزامي على المركبات", "traffic", 1, "regulation", "rule", domain="ia.gov.sa",
-      url=_IA + "%D8%A7%D9%84%D9%88%D8%AB%D9%8A%D9%82%D8%A9%20%D8%A7%D9%84%D9%85%D9%88%D8%AD%D8%AF%D8%A9%20%D9%84%D9%84%D8%AA%D8%A3%D9%85%D9%8A%D9%86%20%D8%A7%D9%84%D8%A5%D9%84%D8%B2%D8%A7%D9%85%D9%8A%20%D8%B9%D9%84%D9%89%20%D8%A7%D9%84%D9%85%D8%B1%D9%83%D8%A8%D8%A7%D8%AA.pdf"),
+      url=URL_IA_MOTOR),
     T("قواعد التأمين الشامل على المركبات", "traffic", 2, "regulation", "rule", domain="ia.gov.sa",
-      url=_IA + "%D9%82%D9%88%D8%A7%D8%B9%D8%AF%20%D8%A7%D9%84%D8%AA%D8%A7%D9%85%D9%8A%D9%86%20%D8%A7%D9%84%D8%B4%D8%A7%D9%85%D9%84%20%D9%84%D9%84%D9%85%D8%B1%D9%83%D8%A8%D8%A7%D8%AA.pdf"),
-    T("لائحة سلوكيات السوق", "finance", 3, "regulation", "exec_reg", domain="cma.gov.sa",
-      url="https://cma.gov.sa/RulesRegulations/Regulations/Documents/Market_Conduct_Regulations_Ar.pdf"),
+      url=URL_IA_MOTOR_FULL),
+    T("لائحة سلوكيات السوق", "finance", 3, "regulation", "exec_reg", domain="cma.org.sa",
+      url="https://cma.org.sa/RulesRegulations/Regulations/Documents/Market_Conduct_Regulations_AR_2026.pdf"),
 ]
 TARGETS += [T(_title, _sector, 3, *(("binding_law", "law") if _title.startswith(("نظام", "النظام", "القانون", "قانون")) else ("regulation", "exec_reg")),
               url=f"{_BOE}{_guid}/1", origin="boe_index") for _sector, _laws in CATALOG.items() for _title, _guid in _laws]
+
+# قرار المالك (2026-12-23): النص المأخوذ من موقع الجهة التي أصدرته يُستخدم دون مراجعة بشرية. ملفات هذه الجهات لا تذكر حالة
+# النفاذ، فتُستخدم مع التنبيه نفسه، ويُذكر معها آخر تعديل مكتوب في الملف.
+_ZATCA_NOTE = "نسخة نشرتها هيئة الزكاة والضريبة والجمارك في موقعها. "
+CONSOLIDATED_WITH_WARNING |= {
+    _ZATCA + "Implmenting%20Regulations%20of%20the%20VAT%20Law.pdf":
+        _ZATCA_NOTE + "النسخة العاشرة (أبريل 2025م)، وآخر تعديل مذكور فيها بتاريخ 19 نوفمبر 2024م. لم نتحقق من تعديلات بعده.",
+    _ZATCA + "New%20Rett%20Regulation.pdf":
+        _ZATCA_NOTE + "صدرت بقرار مجلس الإدارة رقم (01-03-25) بتاريخ 24/03/2025م. لم نتحقق من تعديلات بعده.",
+    URL_HRSD_LABOR_REG:
+        "نسخة نشرتها وزارة الموارد البشرية والتنمية الاجتماعية في أبريل 2025م. لم نتحقق من تعديلات بعدها، وملاحقها في الملف الأصلي فقط.",
+    URL_IA_MOTOR:
+        "نسخة تنشرها هيئة التأمين في موقعها، صدرت بقرار محافظ البنك المركزي بتاريخ 23/06/1444هـ. لم نتحقق من تعديلات بعده.",
+    URL_IA_MOTOR_FULL:
+        "نسخة تنشرها هيئة التأمين في موقعها، صدرت بقرار محافظ البنك المركزي بتاريخ 21/04/1445هـ. لم نتحقق من تعديلات بعده.",
+}
+# لائحة تنقل قبل كل مادة منها نص مادة النظام التي تنفذها؛ يُحذف المنقول لأن النظام نفسه في المكتبة (app/pdf_articles.py)
+QUOTES_PARENT_LAW = {URL_HRSD_LABOR_REG}
 
 for _t in TARGETS:
     if _t["title"] in BOE_DISCOVERED and _t["source_domain"] == BOE and not _t["official_url"]:
