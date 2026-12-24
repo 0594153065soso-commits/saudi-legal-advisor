@@ -111,7 +111,7 @@ def _any_of(words) -> str:
 
 
 _U, _T, _H = _any_of(_UNITS), _any_of(_TENS), _any_of(_HUNDREDS)
-_ORDINAL = (rf"(?:(?:{_U}(?:\s+{_letters('عشره')}|\s+(?:و\s*)?{_T})?|{_T})(?:\s+(?:بعد\s+)?{_H})?|{_H})(?![\u0621-\u0652])")
+_ORDINAL = (rf"(?:(?:{_U}(?:\s+{_letters('عشر')}[هة]?(?![\u0621-\u064A])|\s+(?:و\s*)?{_T})?|{_T})(?:\s+(?:بعد\s+)?{_H})?|{_H})(?![\u0621-\u0652])")
 
 _MADDA = r"م\u0640*ا\u0640*د\u0640*[ةه]"  # تكتبها بعض صفحات الجريدة ممطوطة: «المـــادة (12):»
 _ARTICLE_RE = re.compile(
@@ -131,7 +131,7 @@ def _ordinal_to_int(phrase: str) -> int | None:
     for w in words:
         if w == "بعد":
             continue
-        if w == "عشره" and 1 <= total <= 9:
+        if w in ("عشره", "عشر") and 1 <= total <= 9:
             total += 10
             continue
         v = next((d[x] for x in (w, w[1:] if w.startswith("و") else w) for d in (_UNITS, _TENS, _HUNDREDS) if x in d), None)
@@ -169,7 +169,7 @@ def _strip_trailing_heading(body: str) -> str:
 
 
 # وثيقة بنودها مرقمة ولا مواد فيها (ضوابط إيقاف الخدمات)، بالصيغة الموحدة التي يكتبها app/boe.py
-_CLAUSE_RE = re.compile(r"^البند \(([0-9]+)\):\s*", re.MULTILINE)
+_CLAUSE_RE = re.compile(r"^(البند|القاعدة) \(([0-9]+)\)( مكرر)?:\s*", re.MULTILINE)
 
 
 def split_articles(full_text: str) -> list[dict]:
@@ -177,7 +177,7 @@ def split_articles(full_text: str) -> list[dict]:
     matches = list(_ARTICLE_RE.finditer(full_text))
     if not matches and (clauses := list(_CLAUSE_RE.finditer(full_text))):
         ends = [m.start() for m in clauses[1:]] + [len(full_text)]
-        return [{"article_no": int(m[1]), "label": f"البند ({m[1]})", "text": full_text[m.end():end].strip()} for m, end in zip(clauses, ends)]
+        return [{"article_no": int(m[2]), "label": f"{m[1]} ({m[2]}){m[3] or ''}", "text": full_text[m.end():end].strip()} for m, end in zip(clauses, ends)]
     if not matches:
         body = full_text.strip()
         return [{"article_no": 0, "label": "النص", "text": body}] if body else []
@@ -198,7 +198,7 @@ def split_articles(full_text: str) -> list[dict]:
         if i + 1 < len(matches):
             body = _strip_trailing_heading(body)
         # «المادة الحادية عشرة مكرر:» مادة مستقلة تلي المادة 11 وتحمل رقمها
-        bis = re.match(r"\(?مكرر[ةاً]*\)?\s*:\s*", body)
+        bis = re.match(r"\(?مكرر[ةاً]*\)?[ \t]*(?::|\n)\s*", body)
         out.append({"article_no": n, "label": f"المادة ({n})" + (" مكرر" if bis else ""), "text": body[bis.end():] if bis else body})
     return out
 

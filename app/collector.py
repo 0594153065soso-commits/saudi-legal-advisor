@@ -22,7 +22,7 @@ from typing import Callable
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
-from . import auto_approval, legal_registry as reg
+from . import authority, auto_approval, legal_registry as reg
 from . import boe, gazette_amend, library, pdf_articles, pdf_layout
 from .db import q, q1, rows, tx
 
@@ -121,6 +121,10 @@ def sync_registry() -> dict:
 
 
 # ------------------------------------------------------------------ أدوات
+# نطاق قديم تحوله الجهة نفسها إلى نطاقها الحكومي، والنطاقان مسجلان في المصادر
+SAME_AUTHORITY = {"cma.org.sa": "cma.gov.sa"}
+
+
 def _host_in(host: str | None, dom: str) -> bool:
     if not host:
         return False
@@ -281,6 +285,8 @@ def detect_kind(resp: Resp) -> tuple[str, str]:
         return "text/html", "original.html"
     if ct.startswith("text/plain"):
         return "text/plain", "original.txt"
+    if "json" in ct or b.lstrip()[:1] == b"{":
+        return "application/json", "original.json"
     return "application/octet-stream", "original.bin"
 
 
@@ -386,7 +392,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
         _fail(target_id, "failed", f"HTTP {r.status}")
         return {"status": "failed", "reason": f"HTTP {r.status}"}
     final_host = r.headers.get("final_host")
-    if final_host and not _host_in(final_host, src["allowed_domain"]):
+    if final_host and not any(_host_in(final_host, d) for d in (src["allowed_domain"], SAME_AUTHORITY.get(src["allowed_domain"])) if d):
         _log(run_id, "download", url, "not_allowed_domain", source_id=src["id"], target_id=target_id, detail=f"تحويل إلى مضيف خارج النطاق: {final_host}")
         _fail(target_id, "failed", "تحويل إلى مضيف خارج النطاق المسجل")
         return {"status": "failed", "reason": "redirect_outside_domain"}
@@ -401,12 +407,13 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     _log(run_id, "download", url, "ok", source_id=src["id"], target_id=target_id, http_status=r.status, nbytes=len(r.content), digest=digest,
          detail=f"من حزمة جمع نُزّلت خارج هذا الخادم في {r.headers.get('fetched_at')}" if acquired_via == "bundle" else None)
     mime, fname = detect_kind(r)
-    text, method, err = extract(mime, fname, r.content)
+    own = authority.read(url, r.content)
+    text, method, err = (own.text, own.method, None) if own else extract(mime, fname, r.content)
     if err:
         _log(run_id, "extract", url, "extract_failed", source_id=src["id"], target_id=target_id, detail=err)
     if method == "pdf-layout" and t["expected_class"] in auto_approval.ARTICLE_CLASSES:
         text = pdf_articles.in_order(text, quotes_parent_law=url in reg.QUOTES_PARENT_LAW)
-    page_text = html_to_text(r.content) if mime == "text/html" else text
+    page_text = own.page_text or text if own else html_to_text(r.content) if mime == "text/html" else text
     gazette = parse_gazette(page_text) if src["allowed_domain"] == GAZETTE_DOMAIN and mime == "text/html" else None
     amendment, amended_note = reg.KNOWN_LATER_AMENDMENTS.get(url), ""
     if gazette:
@@ -431,7 +438,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
         "doc_type": t["expected_doc_type"],
         "issuer": "لم تُحدد — يحددها المراجع من نص الوثيقة", "source_id": src["id"],
         "domain_code": q1("SELECT case_domain_code FROM legal_sectors WHERE code=?", (t["sector_code"],))["case_domain_code"],
-        "legal_status": "unverified", "official_url": url, "file_url": url, "is_demo": 0,
+        "legal_status": "unverified", "official_url": authority.page_url(url), "file_url": url, "is_demo": 0,
         "usage_rights": "لم تُراجع شروط إعادة الاستخدام لهذا المصدر بعد",
     }
     created = library.create_document(meta, text, None)

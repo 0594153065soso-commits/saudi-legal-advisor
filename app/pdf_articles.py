@@ -23,12 +23,23 @@ _TENS = ["", "العاشرة", "العشرون", "الثلاثون", "الأرب
 _NAMES = [n for n in _UNITS[1:]] + [t for t in _TENS[1:]] + ["الحادية عشرة"] + [f"{u} عشرة" for u in _UNITS[2:]] + [
     f"{u} و{t}" for u in ["الحادية"] + _UNITS[2:] for t in _TENS[2:]]
 _COMPACT = {n.replace(" ", ""): n for n in _NAMES}
+_COMPACT |= {k.replace("الثالثةو", "الثلاثةو"): n for k, n in _COMPACT.items() if k.startswith("الثالثةو")}  # خطأ طباعي متكرر
 _SPACED = re.compile(r"^المادة +([\u0621-\u064a ]{5,40}?)(?= *(?:[:(\-–]|$))", re.M)
 _BIS_INSIDE = re.compile(r"^المادة *\( *(\d+) *مكرر *\)", re.M)
 
 
+# عنوان بالأرقام لصق بآخر الفقرة التي قبله: «… الوظيفة المحددة. مادة (29):»
+_GLUED = re.compile(r"(?<=[.:)(])[ \t]*((?:ال)?ماد[ةه] *:? *\( *\d+ *[()] *:?)[ \t]*$", re.M)
+_BARE = re.compile(rf"^(?=(?:{arabic._U})\s+و{arabic._T}[ \t]*:)", re.M)  # «الثامنة والثمانون: …» سقطت منه كلمة «المادة»
+_ANNEX = re.compile(r"^(?:ال)?(?:ملحق|ملاحق)(?: *(?:رقم)? *\(?[0-9٠-٩]|[ \t]*$| +(?:ال)?لائحة)[^\n]{0,90}$", re.M)
+
+
 def _repair_headings(text: str) -> str:
     """«المادة التاسعة والع شرون:» عنوان انقسمت فيه كلمة؛ يُصحح فقط إن طابق اسم رقم كاملاً بعد حذف المسافات."""
+    text = re.sub(r"^[•▪\-–][ \t]*(?=المادة )", "", text, flags=re.M)
+    text = re.sub(r"^لمادة ", "المادة ", text, flags=re.M)
+    text = _BARE.sub("المادة ", _GLUED.sub(r"\n\1", text))
+    text = re.sub(r"^((?:ال)?ماد[ةه]) *:? *\( *(\d+) *[()] *(?=:|$)", r"\1 (\2)", text, flags=re.M)
     text = _SPACED.sub(lambda m: f"المادة {_COMPACT.get(m.group(1).replace(' ', ''), m.group(1))}", text)
     return _BIS_INSIDE.sub(r"المادة (\1) مكرر:", text)
 
@@ -103,6 +114,10 @@ def in_order(text: str, *, quotes_parent_law: bool = False) -> str:
             for x in reversed(inner):
                 at = x[3] - base
                 chunk = chunk[:at].rstrip() + " " + chunk[at:].lstrip()
+        if nxt is None and len(chunk) > 4000 and (m := _ANNEX.search(chunk)):
+            chunk = chunk[:m.start()].rstrip()  # ملاحق بعد المادة الأخيرة ليست من متنها
+            if ANNEX_NOTE not in parts:
+                parts.append(ANNEX_NOTE)
         rest = re.sub(r"^[\s:：]*(?:\(?مكرر\)?)?[\s:：]*", "", chunk[h[4] - h[3]:])
         parts.append(f"المادة ({h[0]}){' مكرر' if h[1] else ''}:\n{rest}")
     out = "\n".join(p for p in parts if p)

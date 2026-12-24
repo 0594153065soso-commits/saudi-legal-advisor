@@ -44,17 +44,20 @@ MIN_ARTICLES = 3
 MIN_ARABIC_RATIO = 0.6
 MAX_BAD_CHAR_RATIO = 0.002
 
+# عناوين المواد فيها مقروءة من بيانات الجهة أو مطابقة لفهرسها، فالرقم الغائب غائب في المصدر نفسه (app/authority.py)
+STRUCTURED_METHODS = {"moj-json", "html-indexed"}
+
 STATUS_ABSENT = "لم تُذكر الحالة في الصفحة"
 _STATUS_WORDS = {
     "ساري": "in_force", "سارية": "in_force", "سارى": "in_force", "نافذ": "in_force", "نافذة": "in_force",
     "معدل": "amended", "معدّل": "amended", "معدلة": "amended",
     "ملغى": "repealed", "ملغي": "repealed", "ملغاة": "repealed", "ملغية": "repealed",
 }
-_STATUS_RE = re.compile(r"(?:الحالة|حالة\s+النظام|حالة\s+النفاذ)\s*[:：\-]?\s*(" + "|".join(sorted(_STATUS_WORDS, key=len, reverse=True)) + r")(?![\u0600-\u06FF])")
+_STATUS_RE = re.compile(r"(?:الحالة|حالة\s+النظام|حالة\s+التشريع|حالة\s+النفاذ)\s*[:：\-]?\s*(" + "|".join(sorted(_STATUS_WORDS, key=len, reverse=True)) + r")(?![\u0600-\u06FF])")
 
 
 # طرق اعتماد تُبقي الحالة «تحتاج إلى تحقق» ويظهر معها تنبيه، ونوع الجهة المسموح لكل منها
-WARNED_KINDS = {"auto_gazette": ("gazette",), "auto_consolidated": ("regulator", "legislative")}
+WARNED_KINDS = {"auto_gazette": ("gazette",), "auto_consolidated": ("regulator", "legislative", "judicial")}
 
 
 def label(mode: str) -> str:
@@ -102,10 +105,17 @@ def quality_checks(text: str, doc_class: str, method: str, extract_error: str | 
         "arabic": (ratio >= MIN_ARABIC_RATIO, f"نسبة الحروف العربية {ratio:.0%}"),
         "no_corruption": ((bad / max(len(text), 1)) <= MAX_BAD_CHAR_RATIO, f"{bad} رمزاً تالفاً"),
     }
+    if method == "pdf-layout":
+        # خط يبدل الأرقام بعضها ببعض أو يعكسها («2/6/4121» بدل 1424) يُكشف من التواريخ، وأرقام النص كله عندئذ لا يوثق بها
+        dates = re.findall(r"(?<![\d/])\d{1,2} */ *\d{1,2} */ *(\d{4})(?![\d/])|(?<![\d/])(\d{4}) */ *\d{1,2} */ *\d{1,2}(?![\d/])",
+                           text.translate(arabic.ARABIC_DIGITS))
+        years = [a or b for a, b in dates]
+        odd = [y for y in years if not (1300 <= int(y) <= 1500 or 1900 <= int(y) <= 2100) and y != "0000"]
+        checks["digits"] = (not odd, f"{len(years)} تاريخاً" + (f"، منها سنوات مستحيلة: {'، '.join(odd[:3])}" if odd else ""))
     if doc_class in ARTICLE_CLASSES:
         ordered = nums == sorted(nums) and len(set(nums)) == len(nums)
         # رقم ناقص يعني عنواناً لم يُقرأ، أي نص مادتين تحت رقم واحد
-        missing = sorted(set(range(1, max(nums, default=0) + 1)) - set(nums))
+        missing = [] if method in STRUCTURED_METHODS else sorted(set(range(1, max(nums, default=0) + 1)) - set(nums))
         checks["articles"] = (len(arts) >= MIN_ARTICLES and nums[:1] == [1] and ordered and not missing,
                               f"{len(arts)} مادة مرقمة، تبدأ بـ{nums[0] if nums else '—'}، {'مرتبة' if ordered else 'غير مرتبة أو مكررة'}"
                               + (f"، ينقصها: {'، '.join(map(str, missing[:10]))}" if missing else ""))

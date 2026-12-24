@@ -189,6 +189,10 @@ def lines_from_glyphs(glyphs: list[Glyph], width: float, height: float, body: fl
     return lines_from_fragments([f for f in frags if not _CONTENTS.search(f[3])], height)
 
 
+# خط في لائحة الضمان الاجتماعي يخرج الحرفين المركبين «تر» في صورة «بخ»: «الإلكبخونية»، «الاعبخاض». الكلمات محصورة فلا تمس «بخصوص»
+_BAD_TR = re.compile(r"(لك|اع|يش|\bف|\bت)بخ(?=ون|اض|ط|ة|او)")
+
+
 def extract(data: bytes) -> str | None:
     try:
         import pypdfium2
@@ -206,4 +210,6 @@ def extract(data: bytes) -> str | None:
     lines = [ln for w, h, gs in pages for ln in lines_from_glyphs(gs, w, h, body, rev)]
     if any(_column_start(gs, w) for w, _, gs in pages):  # الغلاف والمقدمة بالإنجليزية يتبعان العمود المقابل
         lines = [ln for ln in lines if _ARABIC.search(ln) or not _LATIN.search(ln)]
-    return fix_brackets("\n".join(lines))
+    text = _BAD_TR.sub(r"\1تر", "\n".join(lines).replace("\u025c", ""))
+    # خط يعيد نصف رمز (surrogate) لا يُخزن في UTF-8: يُستبدل بعلامة الرمز التالف فيحسبه فحص الجودة
+    return fix_brackets(text.encode("utf-16", "surrogatepass").decode("utf-16", "replace"))

@@ -521,10 +521,31 @@ _missing = (set(BOE_DISCOVERED) | set(UQN_DISCOVERED)) - {t["title"] for t in TA
 assert not _missing, f"روابط مكتشفة بلا هدف مطابق: {_missing}"
 
 
+def _from_authority() -> None:
+    """نصوص الجولة الخامسة: تحل محل رابط الوثيقة نفسها إن كانت في القائمة، وإلا تُضاف هدفاً جديداً."""
+    from urllib.parse import urlparse
+    from . import authority
+    from .authority_catalog import MOJ, PAGES
+    by_title = {t["title"]: t for t in TARGETS}
+    texts = [(t, s, "law" if t.startswith("نظام") else "exec_reg", authority.moj_data_url(k), "") for t, s, k in MOJ] + PAGES
+    for title, sector, doc_type, url, note in texts:
+        domain = ".".join(urlparse(url).hostname.split(".")[-3:])
+        if note:
+            CONSOLIDATED_WITH_WARNING[url] = note
+        if old := by_title.get(title):
+            old["official_url"], old["source_domain"] = url, domain
+        else:
+            TARGETS.append(T(title, sector, 3, DOC_TYPE_TO_CLASS[doc_type], doc_type, url=url, origin="authority_site", domain=domain))
+
+
+_from_authority()
+
+
 def target_key(t: dict) -> tuple[str, str]:
     return (t["title"], t["source_domain"])
 
-# صفحتا هذين النظامين في هيئة الخبراء تكتبان «جاري العمل على النظام» مكان الحالة، وفهرس الهيئة نفسه يذكرهما «ساري»
+# صفحات هذه الأنظمة في هيئة الخبراء تكتب «جاري العمل على النظام» مكان الحالة، وفهرس الهيئة نفسه يذكرها «ساري»
 CONSOLIDATED_WITH_WARNING |= {f"{_BOE}{_guid}/1": "نص منشور في موقع هيئة الخبراء، وفهرس أنظمتها يذكر حالته «ساري» (قُرئ في 2026-12-23)، "
                               "وصفحة النظام نفسها تكتب «جاري العمل على النظام». لم نتحقق من تعديلات لم تظهر في الصفحة."
-                              for _guid in ("a122634e-98ea-4e40-b4dd-ab5700c51c7d", "85eb2897-bec6-4c0c-b1d7-ac7c008ec09c")}
+                              for _guid in ("a122634e-98ea-4e40-b4dd-ab5700c51c7d", "85eb2897-bec6-4c0c-b1d7-ac7c008ec09c",
+                                           "9b461caf-dc11-46bd-a8fd-ac74009a8724")}
