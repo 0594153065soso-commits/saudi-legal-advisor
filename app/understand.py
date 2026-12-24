@@ -38,13 +38,17 @@ _SUFFIXES = ("", "ه", "ي", "ك", "ني", "نا", "ها", "هم", "كم", "ت",
 _PARTS = sorted(((c + p, s) for c in _CONJUNCTION for p in _PREFIXES for s in _SUFFIXES), key=lambda x: (len(x[0]) + len(x[1]), len(x[1])))
 
 
+_SHORT_WORDS = {"صك"}  # أصل من حرفين يُقبل بعد حرف الجر: «بصك»
+
+
 @lru_cache(maxsize=20000)
 def forms(word: str) -> tuple[tuple[str, str, str], ...]:
     """(السابقة، الأصل، اللاحقة) من الأقل حذفاً إلى الأكثر. «بيفصلوني» فيها «فصل»."""
     out, seen = [], set()
     for p, s in _PARTS:
         # «الصك»: الأصل من حرفين لا يُقبل إلا بعد أداة التعريف
-        if len(word) - len(p) - len(s) >= (2 if p.endswith("ال") and not s else 3) and word.startswith(p) and word.endswith(s):
+        least = 2 if p.endswith("ال") and not s or word[len(p):] in _SHORT_WORDS else 3
+        if len(word) - len(p) - len(s) >= least and word.startswith(p) and word.endswith(s):
             core = word[len(p):len(word) - len(s)]
             # تاء الإضافة أصلها هاء: «شركتي» من «شركه»
             for c, end in ([(core + "ه", s[1:])] if s[:1] == "ت" else []) + [(core, s)]:
@@ -69,7 +73,8 @@ for _e in [e for es in lexicon.WORDS.values() for e in es] + [e for _, e in lexi
     for _law, _ in _e.laws:
         _LAW_TERMS[_law].update(_e.terms)
 _PHRASES = sorted(((tuple(_bare(w) for w in p.split()), e) for p, e in lexicon.PHRASES), key=lambda x: -len(x[0]))
-_PLAIN = lexicon.FILLER | arabic.STOPWORDS | arabic.QUERY_FILLER
+_COUNTRIES = "مصر|كويت|امارات|دبي|ابوظبي|بحرين|قطر|عمان|سلطنه عمان|اردن|لبنان|سوريا|عراق|يمن|سودان|مغرب|تونس|جزاير|ليبيا|تركيا|امريكا|بريطانيا|لندن|فرنسا|المانيا|كندا|هند|باكستان|اسبانيا|ايطاليا|استراليا|صين|يابان|ماليزيا|اوروبا"
+_PLAIN = lexicon.FILLER | set(_COUNTRIES.split("|")) | arabic.STOPWORDS | arabic.QUERY_FILLER
 _OFFICIAL = {w for es in lexicon.WORDS.values() for e in es for w in e.terms}
 _LEXICON_VOCAB = lexicon.COMMON | {w for _, said in question_bank.examples() for w in arabic.normalize(said).split()} | _OFFICIAL | set(lexicon.WORDS) | {w for p, _ in lexicon.PHRASES for w in p.split()} | set(arabic.SYNONYMS)
 
@@ -139,7 +144,8 @@ class Speller:
                     continue
                 cost += 0.12 * (len(p) + len(s)) - (0.15 if cand in _LEXICON_VOCAB or cand in _PLAIN else 0) + (0.25 if core[0] != cand[0] else 0) + 0.3 / len(core)
                 if best is None or (cost, cand) < best:
-                    best = (cost, p + cand + s)
+                    # الهاء تعود تاء قبل الضمير: «عقوبه» و«عقوبتهم»
+                    best = (cost, p + (cand[:-1] + "ت" if cand.endswith("ه") and s else cand) + s)
         if best and best[0] <= 1.05:
             return best[1]
         # كلمتان ملتصقتان: «صاحبالعمل»، «بدونسبب»
@@ -217,14 +223,13 @@ def _meaning_weight(sim: float) -> float:
 
 
 # ---------------------------------------------------------------- ما لا سند له في المكتبة
-_COUNTRIES = "مصر|كويت|امارات|دبي|ابوظبي|بحرين|قطر|عمان|سلطنه عمان|اردن|لبنان|سوريا|عراق|يمن|سودان|مغرب|تونس|جزاير|ليبيا|تركيا|امريكا|بريطانيا|لندن|فرنسا|المانيا|كندا|هند|باكستان|اسبانيا|ايطاليا|استراليا|صين|يابان|ماليزيا|اوروبا"
 _NATIONAL = ("مصري|كويتي|اماراتي|بحريني|قطري|عماني|اردني|لبناني|سوري|عراقي|يمني|سوداني|مغربي|تونسي|جزايري|ليبي|تركي|امريكي|بريطاني|انجليزي|فرنسي|الماني|كندي|هندي|"
              "باكستاني|اسباني|ايطالي|استرالي|صيني|ياباني|ماليزي|اوروبي")
 _FOREIGN = re.compile(
     rf"(?<!\w)(?:ال)?(?:قانون|قوانين|نظام|انظمه|دستور|تشريع|محاكم|محكمه|ضريبه|ضرايب|عقوبه|اقامه|جنسيه)(?: \S+){{0,3}} (?:ال)?(?:{_NATIONAL})ه?(?!\w)"
-    rf"|(?<!\w)(?:كيف|كم|وش|هل|ما)(?: \S+){{0,6}} (?:في |ب)(?:ال)?(?:{_COUNTRIES})(?!\w)(?: \S+)?$"
+    rf"|(?<!\w)(?:كيف|كم|وش|هل|ما)(?: \S+){{0,6}} (?:في |ب)(?:ال)?(?:{_COUNTRIES})(?!\w)(?: \S+){{0,3}}$"
     rf"|(?<!\w)(?:قانون|قوانين|نظام|انظمه|عقوبه|ضريبه|شروط|اجراءات|رخصه|اقامه|محكمه)(?: \S+){{0,3}} (?:في |ب)(?:ال)?(?:{_COUNTRIES})(?!\w)")
-_HERE = re.compile(r"سعودي|المملكه|الرياض|جده|الدمام|مكه|المدينه المنوره")
+_HERE = re.compile(r"وانا (?:في|ب)|سعودي|المملكه|الرياض|جده|الدمام|مكه|المدينه المنوره")
 _NOT_LEGAL = re.compile(
     r"(?<!\w)(?:كم سعر|سعر (?:ال)?\S+ اليوم|(?:وش|ايش|ما|من|مين) (?:هو |هي )?(?:افضل|احسن)|افضل|احسن|وصفه|طريقه (?:عمل|طبخ)|(?:اكتب|اكتبي|الف) (?:لي )?(?:قصيده|قصه|شعر|نكته|رساله حب)|قصيده|نكته|اتعلم|مباراه|الطقس|درجه الحراره|"
     r"ترجم|معني اسم|مسلسل|فيلم|برج|توقعات|تفسير حلم|حلمت|رجيم|تمارين|لعبه|عاصمه|انصحني (?:ب|في))(?!\w)")
@@ -265,12 +270,15 @@ def read(question: str, speller: Speller) -> Understanding:
         if i in used or (w in _PLAIN and w not in _WORDS):
             continue
         if hit := next((_WORDS[core] for _, core, _ in forms(w) if core in _WORDS), None):
-            entries.extend(hit)
+            entries.extend({id(e): e for e in hit}.values())
     missing: dict[str, float] = {}
     terms: dict[str, set[str]] = defaultdict(set)
+    said = Counter(id(e) for e in entries)
     for entry in {id(e): e for e in entries}.values():
         for law, weight in entry.laws:
             missing[law] = missing.get(law, 1.0) * (1 - weight * 0.97)
+            if said[id(entry)] > 1:  # كلمة ثانية من الموضوع نفسه تؤكده: «أسعار» و«عروض»
+                missing[law] *= 1 - weight / 2
             terms[law].update(entry.terms)
     for law, sim in _SITUATIONS.closest(words).items():
         if weight := _meaning_weight(sim):
