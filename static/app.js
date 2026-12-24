@@ -131,14 +131,14 @@ function pageHome() {
     ),
     h("div", { class: "grid" },
       h("div", { class: "card" }, h("h3", {}, "كيف تعمل المنصة؟"),
-        h("ol", { class: "steps" }, h("li", {}, "تكتب وصف المشكلة (أو تسجله صوتياً)."), h("li", {}, "نسألك سؤالاً واحداً في كل مرة لسد النواقص، ونوضح سبب كل سؤال."),
+        h("ol", { class: "steps" }, h("li", {}, "تكتب وصف المشكلة."), h("li", {}, "نسألك سؤالاً واحداً في كل مرة لسد النواقص، ونوضح سبب كل سؤال."),
           h("li", {}, "نبحث فقط في مكتبة الوثائق المعتمدة داخل المنصة."), h("li", {}, "تحصل على تحليل منظم: الوقائع، النصوص، الخيارات، وما لا نعرفه."))),
       h("div", { class: "card" }, h("h3", {}, "قاعدتنا الأساسية"),
         h("p", {}, "لا إجابة قانونية بلا سند قابل للتحقق. كل نص نعرضه يمكنك فتحه في وثيقته الأصلية، ونتحقق برمجياً من أن الاقتباس موجود فعلاً في المادة."),
         h("p", { class: "muted small" }, "إذا لم نجد سنداً كافياً نقول ذلك بوضوح بدلاً من التخمين.")),
       h("div", { class: "card" }, h("h3", {}, "حدود الخدمة"),
         h("ul", {}, h("li", {}, "معلومات قانونية عامة، وليست استشارة أو تمثيلاً قانونياً."), h("li", {}, "لا نتنبأ بحكم المحكمة ولا نضمن نتيجة."),
-          h("li", {}, "لا نتواصل مع الجهات الحكومية نيابة عنك."), h("li", {}, "التغطية الحالية تبدأ بأربعة مجالات: العقارات، العمل، البنوك والتمويل، التجارة والعقود."))),
+          h("li", {}, "لا نتواصل مع الجهات الحكومية نيابة عنك."), h("li", {}, state.meta.official_documents > 0 ? `المكتبة فيها ${state.meta.official_documents} وثيقة رسمية، وليست كل الأنظمة.` : "التغطية الحالية تبدأ بأربعة مجالات: العقارات، العمل، البنوك والتمويل، التجارة والعقود."))),
     ),
   );
 }
@@ -221,13 +221,11 @@ function pageNew() {
   const sel = h("select", { id: "dom" }, h("option", { value: "" }, "لا أعرف — حدده أنت"),
     state.domains.map((d) => h("option", { value: d.code }, d.name_ar + (d.is_mvp ? "" : " (تغطية محدودة)"))));
   const err = h("div");
-  const voiceBtn = h("button", { type: "button", class: "btn ghost", onclick: () => startVoice(ta, voiceBtn) }, "تسجيل صوتي");
   render(
     h("h1", {}, "اشرح مشكلتك"),
     h("p", { class: "muted" }, "اكتب ما حدث بلغتك العادية، حتى لو كانت عامية. اذكر: ماذا حدث، ومتى تقريباً، ومن الطرف الآخر، وماذا تريد. لا تكتب رقم الهوية أو أرقام الحسابات؛ وإن كتبتها سنخفيها تلقائياً."),
     h("div", { class: "card" },
       h("label", { for: "desc" }, "وصف المشكلة"), ta,
-      h("div", { class: "row", style: "margin-top:8px" }, voiceBtn, h("span", { class: "muted small" }, "التسجيل الصوتي يحوّل كلامك إلى نص في متصفحك بعد موافقتك، وقد يستخدم المتصفح خدمة تعرّف خارجية.")),
       h("p", { class: "small", style: "margin-top:14px" }, "أمثلة يمكنك البدء منها:"),
       h("div", { class: "chips" }, EXAMPLES.map((ex) => h("button", { type: "button", class: "chip", onclick: () => { ta.value = ex; ta.focus(); } }, ex.slice(0, 48) + "…"))),
       h("label", { for: "dom" }, "المجال ", h("span", { class: "hint" }, "اختياري — إن لم تعرفه سنحدده من الوصف")), sel,
@@ -243,17 +241,6 @@ function pageNew() {
       h("p", { class: "muted small" }, "ما الذي سيحدث بعد ذلك؟ سنحدد المجال المحتمل، ثم نطرح عليك عدداً قليلاً من الأسئلة واحداً تلو الآخر. يمكنك تخطي أي سؤال."),
     ),
   );
-}
-
-function startVoice(ta, btn) {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { toast("متصفحك لا يدعم تحويل الصوت إلى نص. يمكنك الكتابة مباشرة."); return; }
-  if (!confirm("سيُطلب الوصول إلى الميكروفون، وقد يرسل المتصفح الصوت لخدمة تعرّف خاصة به. هل توافق؟")) return;
-  const rec = new SR(); rec.lang = "ar-SA"; rec.interimResults = false; rec.continuous = true;
-  rec.onresult = (ev) => { for (let i = ev.resultIndex; i < ev.results.length; i++) ta.value += (ta.value ? " " : "") + ev.results[i][0].transcript; };
-  rec.onend = () => { btn.textContent = "تسجيل صوتي"; btn.onclick = () => startVoice(ta, btn); };
-  rec.onerror = () => toast("تعذر التسجيل الصوتي.");
-  rec.start(); btn.textContent = "إيقاف التسجيل"; btn.onclick = () => rec.stop();
 }
 
 async function pageCase(id) {
@@ -1040,7 +1027,7 @@ async function router() {
   try {
     [state.meta, state.domains] = await Promise.all([api("/meta"), api("/domains")]);
   } catch (e) { render(errorBox(e)); return; }
-  if (state.meta.demo_documents > 0) {
+  if (state.meta.demo_documents > 0 && !state.meta.strict_sources) {
     const b = document.getElementById("demoBanner"); b.hidden = false;
     b.textContent = "تنبيه: تحتوي المكتبة حالياً على «بيانات تجريبية» لاختبار المنصة، وهي ليست نصوصاً نظامية رسمية.";
   }

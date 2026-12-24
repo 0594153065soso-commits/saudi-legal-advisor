@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from typing import NamedTuple
 
-from . import arabic, question_bank, saudi_lexicon as lexicon
+from . import arabic, article_guide, question_bank, saudi_lexicon as lexicon
 
 ENOUGH = 0.55      # مجموع دلالة الكلمات على نظام حتى يُرجَّح: كلمة صريحة أو كلمتان متوسطتان
 NEAR_TOP = 0.65    # ما دون هذه النسبة من أقوى نظام يُهمل
@@ -27,7 +27,8 @@ COMMON_WORD = 25   # كلمة شائعة في المكتبة تصلح تصحيح
 class Understanding(NamedTuple):
     text: str                      # السؤال بعد تصحيح الإملاء
     laws: dict[str, float]         # النظام وقوة الدلالة عليه (0 إلى 1)
-    terms: dict[str, set[str]]     # ألفاظ الموضوع في كل نظام
+    terms: dict[str, set[str]]     # ألفاظ الموضوع في كل نظام: ما ذكره السؤال نفسه
+    wide: dict[str, set[str]]      # ألفاظ النظام كلها في القاموس إن عُرف من المعنى لا من كلمة
     corrections: dict[str, str]    # ما صُحح من الكلمات
     legal: bool                    # في السؤال لفظ نظامي أو دلالة على نظام
     outside: bool                  # سؤال عن نظام دولة أخرى أو عن غير الأنظمة، فلا سند له في المكتبة
@@ -80,7 +81,7 @@ _PHRASES = sorted(((tuple(_bare(w) for w in p.split()), e) for p, e in lexicon.P
 _COUNTRIES = "مصر|كويت|امارات|دبي|ابوظبي|بحرين|قطر|عمان|سلطنه عمان|اردن|لبنان|سوريا|عراق|يمن|سودان|مغرب|تونس|جزاير|ليبيا|تركيا|امريكا|بريطانيا|لندن|فرنسا|المانيا|كندا|هند|باكستان|اسبانيا|ايطاليا|استراليا|صين|يابان|ماليزيا|اوروبا"
 _PLAIN = lexicon.FILLER | set(_COUNTRIES.split("|")) | arabic.STOPWORDS | arabic.QUERY_FILLER
 _OFFICIAL = {w for es in lexicon.WORDS.values() for e in es for w in e.terms}
-_LEXICON_VOCAB = lexicon.COMMON | {w for _, said in question_bank.examples() for w in arabic.normalize(said).split()} | _OFFICIAL | set(lexicon.WORDS) | {w for p, _ in lexicon.PHRASES for w in p.split()} | set(arabic.SYNONYMS)
+_LEXICON_VOCAB = lexicon.COMMON | {w for said, _, _ in article_guide.ENTRIES for s in said for w in s} | {w for _, said in question_bank.examples() for w in arabic.normalize(said).split()} | _OFFICIAL | set(lexicon.WORDS) | {w for p, _ in lexicon.PHRASES for w in p.split()} | set(arabic.SYNONYMS)
 
 
 def _known(word: str, library: Counter) -> bool:
@@ -284,7 +285,8 @@ def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_s
         if hit := next((_WORDS[core] for _, core, _ in forms(w) if core in _WORDS), None):
             entries.extend({id(e): e for e in hit}.values())
     missing: dict[str, float] = {}
-    terms: dict[str, set[str]] = defaultdict(set)
+    terms: dict[str, set[str]] = defaultdict(set)  # ألفاظ ما ذكره السؤال نفسه: بها تُرتب المواد
+    wide: dict[str, set[str]] = defaultdict(set)   # ألفاظ النظام كلها: لقبول المادة لا لترتيبها
     said = Counter(id(e) for e in entries)
     for entry in {id(e): e for e in entries}.values():
         for law, weight in entry.laws:
@@ -295,13 +297,13 @@ def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_s
     for law, sim in _SITUATIONS.closest(words).items():
         if weight := _meaning_weight(sim):
             missing[law] = missing.get(law, 1.0) * (1 - weight)
-            terms[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
+            wide[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
     by_words = 1 - min(missing.values(), default=1.0)
     by_model, closeness = meaning(text)
     for law, evidence in by_model.items():
         if weight := _model_weight(evidence):
             missing[law] = missing.get(law, 1.0) * (1 - weight)
-            terms[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
+            wide[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
     scores = {law: 1 - m for law, m in missing.items()}
     top = max(scores.values(), default=0)
     strong = sorted((law for law, s in scores.items() if s >= ENOUGH and s >= NEAR_TOP * top), key=lambda law: -scores[law])
@@ -313,6 +315,9 @@ def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_s
     outside = len(original) <= SHORT and (bool(_FOREIGN.search(asked)) and not _HERE.search(asked) or bool(_NOT_LEGAL.search(asked)) and by_words < SURE)
     other = other_subject(text) if len(original) <= SHORT else -1.0
     cue = bool(_LEGAL_CUE.search(asked)) or len(original) > SHORT
-    outside = outside or other > OTHER_SUBJECT and by_words < SURE or other > UNSURE and by_words < ENOUGH and not cue
-    return Understanding(text, {} if outside else laws, {law: terms[law] for law in laws}, {a: b for a, b in zip(original, fixed) if a != b},
+    if not outside and article_guide.describes(text):
+        cue = True  # موقف معروف من دليل المواد: لا يُعد خارج الأنظمة لمجرد بعد كلماته عن المعجم
+    else:
+        outside = outside or other > OTHER_SUBJECT and by_words < SURE or other > UNSURE and by_words < ENOUGH and not cue
+    return Understanding(text, {} if outside else laws, {law: terms[law] for law in laws}, {law: wide[law] for law in laws}, {a: b for a, b in zip(original, fixed) if a != b},
                          bool(laws) or cue, outside, closeness)

@@ -5,6 +5,7 @@ import pytest
 
 _tmp = tempfile.mkdtemp(prefix="sla-test-")
 os.environ.update({
+    "ENV_FILE": os.path.join(_tmp, "none.env"),
     "DATABASE_PATH": os.path.join(_tmp, "test.db"), "STORAGE_DIR": os.path.join(_tmp, "files"),
     "ADMIN_EMAIL": "admin@test.local", "ADMIN_PASSWORD": "AdminPass123", "SEED_DEMO_DATA": "true",
     "LLM_PROVIDER": "extractive", "RATE_LIMIT_PER_MINUTE": "10000",

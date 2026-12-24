@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from . import arabic, library, plain_speech
+from . import arabic, article_guide, library, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -39,10 +39,10 @@ def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, f
     """السؤال مصحح الإملاء، والأنظمة التي يدل عليها كلامه، وقرب المواد من معناه. None بدل القرب: السؤال خارج الأنظمة السعودية."""
     meant = library.understand_question(text)
     named = plain_speech.topics(meant.text) or plain_speech.topics(text)
-    if meant.outside or not (meant.legal or named):
+    if meant.outside or not (meant.legal or named or article_guide.wanted(meant.text)):
         return meant.text, [], None
     return meant.text, named + [
-        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight) for law, weight in meant.laws.items()], meant.closeness
+        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight, tuple(sorted(meant.wide[law]))) for law, weight in meant.laws.items()], meant.closeness
 
 
 def classify(text: str) -> list[dict]:
@@ -390,6 +390,18 @@ def retrieve(query_text: str, domains: list[str], org_id: int | None = None) -> 
     return [r for r in found if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة" and topically_relevant(query_text, r, topics)]
 
 
+def search_page(text: str, limit: int = 10, org_id: int | None = None, **filters) -> list[dict]:
+    """صفحة البحث: الفهم نفسه الذي تُبنى عليه الإجابات. من يكتب اسم نظام أو ألفاظه الرسمية يصل إليه وإن لم يكن كلامه سؤالاً."""
+    meant, topics, closeness = read_question(text)
+    if closeness is None and library.understand_question(text).outside:
+        return []
+    found = library.search_articles(meant if topics else text, limit=60, org_id=org_id, topics=topics, closeness=closeness, **filters)
+    if topics and not arabic.parse_article_ref(text):
+        found = [r for r in found if r["named_in_query"] or (in_scope(meant, r["title"]) and topically_relevant(meant, r, topics))] or found
+        found = _varied(found, limit)
+    return found[:limit]
+
+
 def run_analysis(case: dict, user: dict) -> dict:
     answers = rows(q("SELECT question_key, question, answer FROM case_answers WHERE case_id=? ORDER BY id", (case["id"],)))
     all_files = load_case_files(case["id"], user["id"])
@@ -729,10 +741,12 @@ def topically_relevant(query_text: str, article: dict, topics: list | None = Non
     تُقبل المادة إذا شاركت السؤال في مفهومين جوهريين على الأقل، أو في مفهوم واحد هو كلمة مميِّزة لمجال المادة
     وغير مشتركة بين مجالين (مثل «إخلاء» للعقار). كلمة عامة أو ملتبسة واحدة لا تكفي («شركة» قد تعني صاحب العمل أو الشركة التجارية)."""
     # النظام الذي يحكم الموضوع كُتب بغير ألفاظ السائل، فالمعيار فيه ألفاظ النظام في الموضوع نفسه
-    if terms := {w for t in topics or [] if article["title"] in t.laws for w in t.terms}:
+    if terms := {w for t in topics or [] if article["title"] in t.laws for w in (*t.terms, *t.wide)}:
         words = set(arabic.tokens(article["text"]))
         if len({arabic.light_stem(w) for w in terms} & words) >= 2:
             return True
+    if article.get("guided"):
+        return True  # دليل المواقف الشائعة، وعبارته مأخوذة من نص المادة نفسها
     if article.get("closeness", 0) >= CLOSE and any(article["title"] in t.laws for t in topics or []):
         return True  # كُتبت بغير ألفاظ السؤال وهي من أقرب المواد إلى معناه، ومن نظام يحكم موضوعه
     concepts = substantive_overlap(query_text, article["text"])

@@ -145,7 +145,7 @@ async def upload(case_id: int, file: UploadFile = File(...), external_consent: b
     own_case(case_id, user)
     plan = q1("SELECT max_uploads FROM plans WHERE code=?", (user["plan_code"],))
     used = q1("SELECT COUNT(*) n FROM user_files WHERE owner_id=?", (user["id"],))["n"]
-    if plan and plan["max_uploads"] is not None and used >= plan["max_uploads"]:
+    if not settings.personal_use and plan and plan["max_uploads"] is not None and used >= plan["max_uploads"]:
         raise HTTPException(402, "بلغت حد رفع المستندات في باقتك. الباقة المجانية لا تشمل رفع المستندات.")
     data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
     try:

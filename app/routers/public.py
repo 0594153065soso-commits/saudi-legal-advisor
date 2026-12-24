@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from .. import library
+from .. import analysis, library
 from ..config import settings
 from ..llm import external_ai_info
 from ..db import q, q1, rows
@@ -62,8 +62,8 @@ def search(q_: str = Query("", alias="q"), domain: str | None = None, doc_type: 
         return {"results": [], "message": "اكتب ما تبحث عنه"}
     if user:
         check_and_count(user, "searches")
-    res = library.search_articles(text, limit=10 if user else 5, domain=domain, doc_type=doc_type, status=status,
-                                  org_id=user.get("org_id") if user else None)
+    res = analysis.search_page(text, limit=10 if user else 5, domain=domain, doc_type=doc_type, status=status,
+                               org_id=user.get("org_id") if user else None)
     return {"results": [_slim(r) for r in res],
             "message": None if res else "لم نعثر في المصادر المعتمدة المتاحة لدينا على نتائج مطابقة."}
 

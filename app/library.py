@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import arabic, meaning, understand
+from . import article_guide, arabic, meaning, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -230,9 +230,12 @@ class SemanticIndex:
         self._idf: dict[str, float] = {}
         self._speller: understand.Speller | None = None
         self._meaning: meaning.Library | None = None
+        self._texts: dict[str, dict[int, str]] = {}
+        self._laws: dict[str, dict[int, list[str]]] = {}  # كلمات مواد النظام، عند الحاجة إليه
 
     def invalidate(self):
         self._vecs = self._speller = self._meaning = None
+        self._laws, self._texts = {}, {}
 
     def meaning(self) -> meaning.Library:
         if self._meaning is None:
@@ -256,6 +259,32 @@ class SemanticIndex:
             for i in range(len(p) - 2):
                 c[p[i:i + 3]] += 1
         return c
+
+    def texts(self, title: str) -> dict[int, str]:
+        if title not in self._texts:
+            self._texts[title] = {r["id"]: arabic.normalize(r["text"]) for r in
+                                  q("SELECT a.id, a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id WHERE d.title=?", (title,))}
+        return self._texts[title]
+
+    def within(self, title: str, terms: dict[str, float]) -> dict[int, float]:
+        """ترتيب مواد نظام واحد بألفاظ السؤال: اللفظ النادر في النظام نفسه أدل من لفظ في كل مواده. من 0 إلى 1."""
+        if title not in self._laws:
+            rs = q("SELECT a.id, a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id WHERE d.title=?", (title,))
+            self._laws[title] = {r["id"]: arabic.tokens(r["text"]) for r in rs}
+        arts = self._laws[title]
+        size = sum(map(len, arts.values())) / (len(arts) or 1) or 1
+        scores: Counter = Counter()
+        for term, weight in terms.items():
+            hits = {}
+            for aid, toks in arts.items():
+                n = sum((1.0 + (i < LEAD)) for i, t in enumerate(toks) if t == term or (len(term) >= 3 and t.startswith(term) and len(t) - len(term) <= 2))
+                if n:
+                    hits[aid] = n / (n + 1.2 * (0.4 + 0.6 * len(toks) / size))
+            rare = math.log(1 + (len(arts) - len(hits) + 0.5) / (len(hits) + 0.5))
+            for aid, tf in hits.items():
+                scores[aid] += weight * rare * tf
+        top = max(scores.values(), default=0)
+        return {aid: s / top for aid, s in scores.items()} if top else {}
 
     def _build(self):
         rs = q("""SELECT a.id, a.text FROM articles a JOIN documents d ON d.id=a.document_id
@@ -346,6 +375,10 @@ def article_for_viewer(article_id: int, user: dict | None) -> dict | None:
 TITLE_WEIGHT = 0.8  # سؤال فيه اسم النظام كله تقريباً
 LAW_WEIGHT = 1.8    # النظام الذي يحكم موضوع السؤال، عند أقوى دلالة (app/plain_speech.py وapp/saudi_lexicon.py)
 MEANING_WEIGHT = 0.4  # قرب المادة من معنى السؤال بالنموذج المحلي (app/meaning.py)، صفر بلا نموذج
+GUIDE_WEIGHT = 2.5     # المادة التي يدل عليها دليل المواقف الشائعة (app/article_guide.py)
+ARTICLE_WEIGHT = 1.0  # ترتيب المادة داخل النظام الذي يحكم الموضوع (SemanticIndex.within)
+OWN_WORD = 0.7        # كلمة السائل نفسها، ولفظ القاموس المقابل لها 1
+LEAD = 25             # أول المادة يذكر موضوعها
 LAW_BONUS = 0.3     # يرفع مواده وإن كُتبت بغير ألفاظ السائل، والدلالة الصريحة أضعاف الظنية (تكعيب القوة)
 RARE_IN_TITLES = 6  # كلمة لا ترد إلا في أسماء قليلة («التدخين») تدل على النظام وحدها، بخلاف «العمل» و«الخاصة»
 
@@ -387,11 +420,13 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
                     closeness: dict[int, float] | None = None) -> list[dict]:
     """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ."""
     toks = list(dict.fromkeys(arabic.tokens(query, expand=True)))
-    topics = topics or []
     laws: dict[str, float] = {}
-    for t in topics:
+    for t in topics or []:
         for law in t.laws:
             laws[law] = max(laws.get(law, 0), t.weight)
+    guided = article_guide.articles(query, _INDEX.texts) if topics is not None else {}
+    topics = topics or []
+    ruling = laws.keys() | {law for law, _ in guided.values()}
     titles, named = title_match(query, {r["title"] for r in q("SELECT DISTINCT title FROM documents")})
     toks = list(dict.fromkeys([arabic.light_stem(arabic.normalize(w)) for t in topics for w in t.terms] + toks))
     if not toks:
@@ -402,8 +437,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         params.append(domain)
     if domains_only:
         where += (f" AND (d.domain_code IS NULL OR d.domain_code IN ({','.join('?' * len(domains_only))})"
-                  f" OR d.title IN ({','.join('?' * len(laws.keys() | named))}))")
-        params.extend([*domains_only, *(laws.keys() | named)])
+                  f" OR d.title IN ({','.join('?' * len(ruling | named))}))")
+        params.extend([*domains_only, *(ruling | named)])
     if doc_type:
         where += " AND d.doc_type=?"
         params.append(doc_type)
@@ -439,9 +474,15 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     sem = _INDEX.query(" ".join(toks) + " " + query, set(eligible) if include_unapproved is False else None)
     sem = {k: v for k, v in sem.items() if k in eligible}
     closeness = {k: v for k, v in (closeness or {}).items() if k in eligible}
+    own = {w: OWN_WORD for w in arabic.tokens(query) if w not in arabic.QUERY_FILLER}
+    inside: dict[int, float] = {}
+    for law in laws:
+        for aid, s in _INDEX.within(law, own | {arabic.light_stem(arabic.normalize(w)): 1.0 for t in topics if law in t.laws for w in t.terms}).items():
+            if aid in eligible:
+                inside[aid] = s
     max_bm = max(bm.values(), default=0) or 1.0
     scored = []
-    for aid in set(bm) | set(sem) | set(closeness) | exact:
+    for aid in set(bm) | set(sem) | set(closeness) | set(inside) | {a for a in guided if a in eligible} | exact:
         s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0) + MEANING_WEIGHT * closeness.get(aid, 0)
         if aid in exact:
             s = max(s, 0.5) + 1.0   # طلب صريح لمادة بعينها يتقدم على التشابه
@@ -457,6 +498,9 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         s *= 1 + TITLE_WEIGHT * titles.get(r["title"], 0.0)
         if r["title"] in laws:
             s = s * (1 + (LAW_WEIGHT - 1) * laws[r["title"]]) + LAW_BONUS * laws[r["title"]] ** 3
+            s += ARTICLE_WEIGHT * laws[r["title"]] * inside.get(aid, 0)
+        if aid in guided:
+            s += GUIDE_WEIGHT * guided[aid][1]
         if r["article_no"] == 0 and r["label"] == "الديباجة":
             s *= 0.5
         scored.append((s, aid))
@@ -466,6 +510,7 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         r = dict(eligible[aid])
         r.pop("norm_text")
         r["score"] = round(s, 4)
+        r["guided"] = aid in guided
         r["closeness"] = closeness.get(aid, 0)
         r["named_in_query"] = r["title"] in named
         r["match_reasons"] = _match_reasons(r, toks, aid in exact, ref, bm.get(aid, 0) > 0, sem.get(aid, 0) > 0, domains_boost)

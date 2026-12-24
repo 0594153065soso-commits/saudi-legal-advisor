@@ -1,10 +1,31 @@
 """الإعدادات من متغيرات البيئة فقط. لا أسرار داخل الكود."""
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def load_env_file(path: Path) -> None:
+    """يقرأ ملف .env إن وُجد. متغيرات البيئة الفعلية مقدمة عليه، والقيمة الفارغة تُترك للافتراضي."""
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        name, sep, value = line.partition("=")
+        name, value = name.strip().removeprefix("export ").strip(), value.strip()
+        if not sep or not name or name.startswith("#"):
+            continue
+        if value[:1] in ("'", '"') and value.find(value[0], 1) > 0:
+            value = value[1:value.index(value[0], 1)]
+        else:
+            value = "" if value.startswith("#") else re.split(r"\s#", value, maxsplit=1)[0].strip()
+        if value:
+            os.environ.setdefault(name, value)
+
+
+load_env_file(Path(os.environ.get("ENV_FILE", BASE_DIR / ".env")))
 
 
 def _env(name: str, default: str | None = None) -> str | None:
@@ -41,6 +62,11 @@ class Settings:
     auto_approval_policy: str = field(default_factory=lambda: _env("AUTO_APPROVAL_POLICY", "official_source"))
     # نموذج المعنى المحلي المجاني (اختياري): scripts/get_model.py
     meaning_model_dir: str = field(default_factory=lambda: _env("MEANING_MODEL_DIR", str(BASE_DIR / "data" / "models" / "multilingual-e5-base")))
+    # جهاز صاحبه وحده: بلا حدود باقات. لا يعمل في الإنتاج
+    personal_use: bool = field(default_factory=lambda: _env("PERSONAL_USE", "false").lower() == "true")
+    # صفحة توثيق API تحمّل ملفاتها من شبكة خارجية، فتُغلق في الاستخدام الشخصي
+    api_docs: bool = field(default_factory=lambda: _env("API_DOCS", "false" if _env("PERSONAL_USE", "false").lower() == "true" else "true").lower() == "true")
+    warm_up: bool = field(default_factory=lambda: _env("WARM_UP", "false").lower() == "true")
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):
@@ -49,6 +75,7 @@ class Settings:
                 raise RuntimeError("JWT_SECRET (32+ حرفاً) و FILE_ENCRYPTION_KEY مطلوبة في بيئة الإنتاج")
         if self.env == "production":
             self.strict_sources = True
+            self.personal_use = False
             self.seed_demo_data = False  # لا بيانات تجريبية في الإنتاج
         if not self.jwt_secret:
             # مفتاح مؤقت لكل تشغيل في التطوير فقط
