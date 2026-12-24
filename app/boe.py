@@ -237,7 +237,7 @@ def _in_order(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
 def extract(html_bytes: bytes) -> tuple[str, dict] | None:
     """نص النظام من صفحة هيئة الخبراء مع إحصاء ما دُمج وما حُجب. None إن لم تكن الصفحة بهذا التركيب."""
     page = _Page()
-    page.feed(html_bytes.decode("utf-8", "replace"))
+    page.feed(re.sub(r"<!\[(?!CDATA\[)[^>]*>", "", html_bytes.decode("utf-8", "replace")))
     if not page.items:
         return None
     stats = {"original": 0, "merged": 0, "deleted": 0, "unmerged": 0, "unnamed": 0}

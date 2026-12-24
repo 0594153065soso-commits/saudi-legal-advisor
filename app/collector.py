@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import html as htmllib
+import logging
 import re
 import sys
 import time
@@ -26,6 +27,7 @@ from . import authority, auto_approval, legal_registry as reg
 from . import boe, gazette_amend, library, pdf_articles, pdf_layout
 from .db import q, q1, rows, tx
 
+log = logging.getLogger("sla.collect")
 USER_AGENT = "SaudiLegalAdvisorCollector/0.1 (+official-sources-indexing; respects robots.txt)"
 MAX_BYTES = 30 * 1024 * 1024
 
@@ -199,8 +201,16 @@ class _Text(HTMLParser):
             self.out.append(data)
 
 
+# «<![if IE]>» وما شابهه من بقايا Word: بعض إصدارات بايثون توقف القراءة كلها عنده
+_MARKED_SECTION = re.compile(r"<!\[(?!CDATA\[)[^>]*>")
+
+
+def html_source(data: bytes) -> str:
+    return _MARKED_SECTION.sub("", data.decode("utf-8", "replace"))
+
+
 def html_to_text(data: bytes) -> str:
-    raw = data.decode("utf-8", "replace")
+    raw = html_source(data)
     p = _Text()
     p.feed(raw)
     text = htmllib.unescape("".join(p.out))
@@ -436,7 +446,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
         "title": gazette["title"] if gazette else t["title"],
         "status_evidence": gazette_evidence(gazette) + amended_note if gazette else reg.CONSOLIDATED_WITH_WARNING.get(url),
         "doc_type": t["expected_doc_type"],
-        "issuer": "لم تُحدد — يحددها المراجع من نص الوثيقة", "source_id": src["id"],
+        "issuer": f"{src['name_ar']} (جهة النشر)", "source_id": src["id"],
         "domain_code": q1("SELECT case_domain_code FROM legal_sectors WHERE code=?", (t["sector_code"],))["case_domain_code"],
         "legal_status": "unverified", "official_url": authority.page_url(url), "file_url": url, "is_demo": 0,
         "usage_rights": "لم تُراجع شروط إعادة الاستخدام لهذا المصدر بعد",
@@ -514,7 +524,12 @@ def fetch_pending(fetch: Fetcher | None = None, limit: int = 50, delay: float = 
     ids = [r["id"] for r in q("""SELECT id FROM collection_targets WHERE status IN ('pending','failed') AND official_url IS NOT NULL
                                   ORDER BY priority, id LIMIT ?""", (limit,))]
     for tid in ids:
-        res = fetch_target(tid, fetch, run_id, acquired_via)
+        try:
+            res = fetch_target(tid, fetch, run_id, acquired_via)
+        except Exception as e:  # صفحة واحدة معطوبة لا توقف بقية الوثائق: تُسجل بسببها ويُكمل
+            log.exception("تعذرت معالجة الهدف %s", tid)
+            _fail(tid, "failed", f"خطأ في المعالجة: {type(e).__name__}")
+            res = {"status": "failed"}
         out[res["status"]] = out.get(res["status"], 0) + 1
         if delay:
             time.sleep(delay)

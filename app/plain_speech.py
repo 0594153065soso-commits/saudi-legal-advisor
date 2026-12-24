@@ -18,6 +18,7 @@ class Topic(NamedTuple):
     terms: tuple[str, ...]
     laws: tuple[str, ...]
     weight: float = 1.0
+    wide: tuple[str, ...] = ()  # ألفاظ النظام كلها: تُقبل بها المادة ولا تُرتب
 
 
 def _t(pattern: str, domain: str | None, terms: str, *laws: str) -> Topic:

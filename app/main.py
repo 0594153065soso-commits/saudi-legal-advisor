@@ -1,5 +1,6 @@
 """نقطة تشغيل الخادم. التوثيق التفاعلي للـ API متاح على /api/docs"""
 import logging
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, db, seed
+from . import __version__, analysis, db, seed
 from .config import settings
 from .routers import admin, auth, cases, public
 
@@ -37,11 +38,13 @@ for _name in ("uvicorn.access", "uvicorn.error", "sla"):
 async def lifespan(app: FastAPI):
     db.migrate()
     seed.seed()
+    if settings.warm_up:
+        threading.Thread(target=analysis.search_page, args=("فصل من العمل",), daemon=True).start()  # فهرسة المكتبة قبل أول سؤال
     yield
 
 
 app = FastAPI(title="المستشار القانوني الذكي السعودي — API", version=__version__, lifespan=lifespan,
-              docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+              docs_url="/api/docs" if settings.api_docs else None, openapi_url="/api/openapi.json", redoc_url=None)
 
 
 @app.middleware("http")
@@ -50,11 +53,11 @@ async def security_headers(request: Request, call_next):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "no-referrer"
-    resp.headers["Permissions-Policy"] = "microphone=(self), camera=()"
+    resp.headers["Permissions-Policy"] = "microphone=(), camera=()"
     if not request.url.path.startswith("/api/docs"):
         resp.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         )
     if request.url.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"

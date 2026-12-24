@@ -3,6 +3,10 @@
 > لم يُنشر التطبيق على أي خادم. هذا الدليل لتشغيله محلياً، وللتحضير للنشر بعد موافقتك.
 
 ## 1. التشغيل محلياً
+على جهازك الشخصي (ويندوز وغيره): `start.cmd` أو `python run_local.py`، وشرحه في README. ما يلي للتطوير.
+
+ملف `.env` يقرؤه التطبيق عند التشغيل، ومتغيرات البيئة الفعلية مقدمة عليه. `PERSONAL_USE=true` يرفع حدود الباقات ولا يعمل في الإنتاج.
+
 ```bash
 python3.13 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.lock -r requirements-dev.txt

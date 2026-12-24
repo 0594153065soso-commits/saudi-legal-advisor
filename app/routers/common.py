@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException
 
+from ..config import settings
 from ..db import q1, tx
 
 
@@ -11,7 +12,7 @@ def period() -> str:
 
 def check_and_count(user: dict, kind: str):
     """يطبق حدود الباقة الشهرية (قابلة للتعديل من لوحة الإدارة)."""
-    if user["role"] in ("admin", "reviewer", "content_manager"):
+    if settings.personal_use or user["role"] in ("admin", "reviewer", "content_manager"):
         return
     plan = q1("SELECT * FROM plans WHERE code=?", (user["plan_code"],))
     limit = plan[f"monthly_{kind}"] if plan else 0
