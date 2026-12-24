@@ -145,8 +145,11 @@ class Library:
     """أرقام مواد المكتبة الحالية."""
 
     def __init__(self, articles: list[tuple[int, str, str]]):
+        self.ready = False
+        if model() is None:  # قبل استيراد numpy: المكتبات الاختيارية قد لا تكون مثبتة
+            return
         import numpy as np
-        have = _stored() if model() else {}
+        have = _stored()
         found = [(i, title, have[k]) for i, title, text in articles if (k := key(title, text)) in have]
         self.ready = bool(found) and len(found) >= 0.5 * len(articles)
         if self.ready:
@@ -161,9 +164,9 @@ class Library:
 
     def ask(self, text: str) -> tuple[dict[str, float], dict[int, float]]:
         """(دلالة السؤال على كل نظام، قربه من كل مادة 0 إلى 1)."""
-        import numpy as np
         if not self.ready:
             return {}, {}
+        import numpy as np
         v = _question(text)
         near = self.vectors @ v
         in_law = near[self.order]

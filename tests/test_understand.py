@@ -1,5 +1,6 @@
 """فهم الكلام العامي داخل التطبيق: الإملاء، والتصريف، والقاموس، وأقرب المواقف، والامتناع. بلا شبكة."""
 import socket
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -112,3 +113,10 @@ def test_close_article_is_accepted_only_from_a_law_that_governs_the_topic():
 def test_the_app_never_downloads_the_model():
     source = (Path(understand.__file__).parent / "meaning.py").read_text(encoding="utf-8")
     assert not any(word in source for word in ("httpx", "requests", "urllib", "from_pretrained"))
+
+
+def test_search_works_when_the_optional_libraries_are_not_installed(client, monkeypatch):
+    for name in ("numpy", "onnxruntime", "tokenizers"):
+        monkeypatch.setitem(sys.modules, name, None)
+    assert meaning.Library([(1, "نظام", "نص")]).ask("سؤال") == ({}, {})
+    assert analysis.retrieve("فصلوني من الشغل بدون سبب", ["labor"])
