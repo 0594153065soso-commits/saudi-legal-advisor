@@ -35,6 +35,15 @@ python scripts/migrate.py down 004_library_governance --i-have-a-backup   # آخ
 
 اختياري: `LLM_PROVIDER=anthropic` و`ANTHROPIC_API_KEY` في مخزن أسرار الخادم، لا في المستودع ولا في الواجهة. ثم تحقق من `GET /api/admin/readiness`.
 
+### نموذج المعنى المحلي (اختياري ومجاني)
+يحسن الامتناع عن الأسئلة التي لا سند لها، ويحتاج خادماً بذاكرة 2 غ.ب فأكثر. لا يرسل شيئاً خارج الخادم، ويعمل البحث دونه. الملفات في `data/models` أو في مسار `MEANING_MODEL_DIR`.
+```bash
+pip install -r requirements-meaning.txt
+python scripts/get_model.py
+python scripts/build_meaning_index.py   # بعد كل استيراد للمكتبة
+```
+النتائج في [22-local-search.md](22-local-search.md).
+
 ### اختبار اتصال Claude (لم يُجرَ؛ يحتاج مفتاحك)
 ```bash
 ANTHROPIC_API_KEY=... python -m pytest -q tests/test_review_fixes.py -k test_47_configured_model_exists -rs
