@@ -54,7 +54,7 @@ _STATUS_RE = re.compile(r"(?:الحالة|حالة\s+النظام|حالة\s+ا�
 
 
 # طرق اعتماد تُبقي الحالة «تحتاج إلى تحقق» ويظهر معها تنبيه، ونوع الجهة المسموح لكل منها
-WARNED_KINDS = {"auto_gazette": "gazette", "auto_consolidated": "regulator"}
+WARNED_KINDS = {"auto_gazette": ("gazette",), "auto_consolidated": ("regulator", "legislative")}
 
 
 def label(mode: str) -> str:
@@ -142,7 +142,7 @@ def evaluate(doc_id: int, version_id: int, *, source: dict, page_text: str, meth
         reasons.append(f"لم يبدأ العمل به بعد: يبدأ في {d['effective_at']} بحسب نصه وتاريخ نشره")
     if status == "repealed":
         reasons.append("الصفحة الرسمية تذكر أن الوثيقة ملغاة")
-    elif status is None and evidence == STATUS_ABSENT and warned_mode and WARNED_KINDS.get(warned_mode) == source.get("source_kind"):
+    elif status is None and evidence == STATUS_ABSENT and source.get("source_kind") in WARNED_KINDS.get(warned_mode, ()):
         mode = warned_mode
     elif status not in ("in_force", "amended"):
         reasons.append(f"لم تُقرأ حالة النفاذ من الصفحة الرسمية ({evidence})")

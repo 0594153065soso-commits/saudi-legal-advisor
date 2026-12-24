@@ -399,6 +399,8 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
         parsed = boe.extract(r.content)
         if parsed:
             (text, boe_stats), method = parsed, "boe-html"
+        elif parsed := boe.clauses(page_text):
+            (text, boe_stats), method = parsed, "boe-html"
         elif "تعديلات المادة" in page_text:
             boe_blockers = ["صفحة فيها تعديلات ولم يُعرف تركيبها، ومتن المادة المعدلة هو نصها القديم"]
     meta = {
@@ -426,7 +428,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     auto = auto_approval.evaluate(doc_id, vid, source=src, page_text=page_text, method=method, extract_error=err, fetched_sha256=digest,
                                   blockers=([f"للنص تعديل لاحق غير مدمج فيه: {amendment}"] if amendment else []) + not_started(gazette) + boe_blockers
                                   + (["ملف PDF يحتاج مستخرج التخطيط (requirements-collect.txt)؛ المستخرج العام يعكس حروفه"]
-                                     if url in reg.CONSOLIDATED_WITH_WARNING and method != "pdf-layout" else []),
+                                     if url in reg.CONSOLIDATED_WITH_WARNING and mime == "application/pdf" and method != "pdf-layout" else []),
                                   warned_mode="auto_gazette" if gazette and (gazette["starts_about"] or url in reg.GAZETTE_START_UNREAD)
                                   and url in reg.GAZETTE_WITH_WARNING
                                   else "auto_consolidated" if url in reg.CONSOLIDATED_WITH_WARNING else None)

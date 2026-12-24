@@ -111,14 +111,15 @@ def _any_of(words) -> str:
 
 
 _U, _T, _H = _any_of(_UNITS), _any_of(_TENS), _any_of(_HUNDREDS)
-_ORDINAL = (rf"(?:(?:{_U}(?:\s+{_letters('عشره')}|\s+و\s*{_T})?|{_T})(?:\s+(?:بعد\s+)?{_H})?|{_H})(?![\u0621-\u0652])")
+_ORDINAL = (rf"(?:(?:{_U}(?:\s+{_letters('عشره')}|\s+(?:و\s*)?{_T})?|{_T})(?:\s+(?:بعد\s+)?{_H})?|{_H})(?![\u0621-\u0652])")
 
+_MADDA = r"م\u0640*ا\u0640*د\u0640*[ةه]"  # تكتبها بعض صفحات الجريدة ممطوطة: «المـــادة (12):»
 _ARTICLE_RE = re.compile(
     # عنوان في أول السطر (النقطتان اختياريتان)، ولا يُعد «المادة الخامسة من النظام …» عنواناً
-    rf"^\s*(?:ال)?ماد[ةه]\s*(?:\(\s*([0-9٠-٩]+)\s*\)|([0-9٠-٩]+)|\(?\s*({_ORDINAL})\s*\)?)(?!\s*من\s)\s*[:：\-–]?\s*"
+    rf"^\s*(?:ال)?{_MADDA}\s*(?:\(\s*([0-9٠-٩]+)\s*\)|([0-9٠-٩]+)|\(?\s*({_ORDINAL})\s*\)?)(?!\s*من\s)\s*[:：\-–]?\s*"
     # أو ملتصق بما قبله كما تنشره بعض صفحات الجريدة: «… التنفيذية.المادة الثانية:» أو «الفصل الثاني التراخيصالمادة
     # السادسة:». النقطتان هنا شرط، والالتصاق بحرفين على الأقل يستبعد «والمادة» و«بالمادة».
-    rf"|(?:(?<=[.:؛،)»\"])[ \t]*|(?<=[\u0621-\u0652]{{2}}))الماد[ةه]\s+({_ORDINAL})\s*[:：]\s*",
+    rf"|(?:(?<=[.:؛،)»\"])[ \t]*|(?<=[\u0621-\u0652]{{2}}))ال{_MADDA}\s+({_ORDINAL})\s*[:：]\s*",
     re.MULTILINE,
 )
 
@@ -167,9 +168,16 @@ def _strip_trailing_heading(body: str) -> str:
     return body[: m.start()].rstrip() if m else body
 
 
+# وثيقة بنودها مرقمة ولا مواد فيها (ضوابط إيقاف الخدمات)، بالصيغة الموحدة التي يكتبها app/boe.py
+_CLAUSE_RE = re.compile(r"^البند \(([0-9]+)\):\s*", re.MULTILINE)
+
+
 def split_articles(full_text: str) -> list[dict]:
     """يقسم النص إلى مواد. يعيد [{article_no, label, text}] بحسب ترتيبها. نص بلا مواد يُعامل كفقرة واحدة رقمها 0."""
     matches = list(_ARTICLE_RE.finditer(full_text))
+    if not matches and (clauses := list(_CLAUSE_RE.finditer(full_text))):
+        ends = [m.start() for m in clauses[1:]] + [len(full_text)]
+        return [{"article_no": int(m[1]), "label": f"البند ({m[1]})", "text": full_text[m.end():end].strip()} for m, end in zip(clauses, ends)]
     if not matches:
         body = full_text.strip()
         return [{"article_no": 0, "label": "النص", "text": body}] if body else []

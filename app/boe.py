@@ -187,6 +187,7 @@ def merge(body: str, amendments: list[str], changed: bool) -> tuple[str, str]:
 def _number(phrase: str) -> int | None:
     """رقم المادة من ترتيب مكتوب بالحروف، ولو بأخطاء الصفحات: «الثانية عشر» و«الخامسة الثلاثون» و«الحادية و الستون»."""
     phrase = re.sub(r"\s+و\s+(?=ال)", " و", re.sub(r"[()]", " ", _HARAKAT.sub("", phrase))).strip()
+    phrase = phrase.replace("الأربعة وال", "الرابعة وال")  # عنوان المادة 44 من نظام البلديات والقرى كما في صفحته
     return arabic._ordinal_to_int(re.sub(r"(?<=[ةهى]) عشر(?!\S)", " عشرة", phrase))
 
 
@@ -264,3 +265,46 @@ def extract(html_bytes: bytes) -> tuple[str, dict] | None:
                 and tail[m.end():].split() == text.split():
             out[i] = (article, head.rstrip())
     return ("\n".join(f"{a}:\n{t}" for a, t in _in_order(out)), stats) if out else None
+
+
+# «أولاً:» و«ثانياً: ضوابط عامة» و«البند الحادي عشر :» عنوان بند في وثيقة لا مواد فيها
+_CLAUSE_UNITS = ["أول", "ثاني", "ثالث", "رابع", "خامس", "سادس", "سابع", "ثامن", "تاسع", "عاشر"]
+_CLAUSE_RE = re.compile(r"^\s*(?:البند\s+(?:ال)?(\S+?)(\s+عشر)?|(\S+?)(\s+عشر)?)[ \t]*[:：][ \t]*(.*?)[ \t]*$", re.MULTILINE)
+
+
+def _clause_number(word: str, teen: bool) -> int | None:
+    w = re.sub(r"[\u064B-\u0652\u0640]", "", word).replace("إ", "أ").rstrip("اً")
+    w = re.sub("^[او]ل$", "أول", w).replace("حاد", "حادي") if w in ("اول", "حاد") else w
+    if teen and w == "حادي":
+        return 11
+    n = next((i for i, u in enumerate(_CLAUSE_UNITS, 1) if w in (u, u.rstrip("ي"))), None)
+    return n + 10 if n and teen and n < 10 else None if teen else n
+
+
+def clauses(page_text: str) -> tuple[str, dict] | None:
+    """نص ضوابط أو قواعد مقسمة إلى بنود متسلسلة لا مواد، من نص صفحتها. None إن لم يوجد تسلسل كامل من بندين فأكثر.
+
+    يُقرأ ما بعد آخر عنوان للوثيقة، فلا تختلط بنود قرار إصدارها ببنودها. البند الذي تحته تعديل يُحجب نصه كالمادة المعدلة."""
+    body = page_text.split("\n تم إضافة البلاغ بنجاح")[0]
+    title = next((ln.strip() for ln in body.split("\n") if ln.strip()), "")
+    start = body.rfind(f"\n{title}\n")
+    if not title or start < 0:
+        return None
+    body = body[start + len(title) + 2:]
+    if re.search(r"^\s*المادة [^:：\n]{3,40}[:：]", body, re.MULTILINE):
+        return None
+    heads, expected = [], 1
+    for m in _CLAUSE_RE.finditer(body):
+        if _clause_number(m[1] or m[3], bool(m[2] or m[4])) == expected:
+            heads.append(m)
+            expected += 1
+    if len(heads) < 2 or body[: heads[0].start()].strip():
+        return None
+    stats = {"original": 0, "merged": 0, "deleted": 0, "unmerged": 0, "unnamed": 0, "clauses": len(heads)}
+    out = []
+    for i, m in enumerate(heads):
+        text = body[m.end(): heads[i + 1].start() if i + 1 < len(heads) else len(body)]
+        changed = "تعديلات المادة" in text
+        stats["unmerged" if changed else "original"] += 1
+        out.append(f"البند ({i + 1}):" + (f" {m[5]}" if m[5] and not changed else "") + "\n" + (UNMERGED if changed else _clean(text)))
+    return "\n".join(out), stats

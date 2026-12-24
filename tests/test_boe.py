@@ -143,3 +143,35 @@ def test_next_article_pasted_into_the_previous_one_is_removed_only_when_identica
     text, _ = run(item("المادة الأولى", "أ.<br>المادة الثانية:<br>ب."), nxt)
     assert text == "المادة (1):\nأ.\nالمادة (2):\nب."
     assert "نص مختلف" in run(item("المادة الأولى", "أ.<br>المادة الثانية:<br>نص مختلف."), nxt)[0]
+
+
+def _clause_page(tail=""):
+    return ("ضوابط إيقاف الخدمات\n\nقرار مجلس الوزراء\n\nأولاً: الموافقة على الضوابط.\n\nثانياً: التنفيذ.\n\nضوابط إيقاف الخدمات\n\n"
+            "أولاً: التعريفات\n\nالمركز: مركز المعلومات الوطني.\n\nثانياً: ضوابط عامة\n\nيكون الإيقاف بناءً على سند نظامي.\n\n"
+            "البند الثالث :\n\nتنشر الضوابط، ويعمل بها بعد (180) يوماً.\n\n" + tail + "\n تم إضافة البلاغ بنجاح. شكرا")
+
+
+def test_document_divided_into_clauses():
+    from app import arabic, boe
+    text, stats = boe.clauses(_clause_page())
+    arts = arabic.split_articles(text)
+    assert [a["label"] for a in arts] == ["البند (1)", "البند (2)", "البند (3)"], "بنود قرار الموافقة ليست من الضوابط"
+    assert arts[1]["text"].startswith("ضوابط عامة") and "المركز: مركز" in arts[0]["text"]
+    # بند عُدل: نصه القديم لا يُعرض، وعنوانه المكرر داخل نافذة التعديل لا يصبح بنداً
+    text, stats = boe.clauses(_clause_page(" تعديلات المادة\n\nثالثاً:\n\nتعديل المدة إلى (360) يوماً."))
+    assert stats["unmerged"] == 1 and "تنشر الضوابط" not in text and boe.UNMERGED in text
+    # وثيقة ذات مواد لا تُقرأ بنوداً
+    assert boe.clauses("نظام\n\nنظام\n\nأولاً:\n\nأ\n\nثانياً:\n\nب\n\nالمادة الأولى:\n\nج") is None
+    assert [boe._clause_number(w, t) for w, t in [("أولا", 0), ("ثانيًا", 0), ("الحادي", 1)]][:2] == [1, 2]
+    assert boe._clause_number("حادي", True) == 11 and boe._clause_number("رابع", True) == 14 and boe._clause_number("الخدمات", False) is None
+
+
+def test_misspelled_forty_fourth_article():
+    from app import boe
+    assert boe._number("الأربعة والأربعون") == 44
+
+
+def test_stretched_and_misspelled_headings_in_gazette_text():
+    from app import arabic
+    text = "المـــادة (1):\nأ\nالمـادة الثانية:\nب\nالمادة الثالثة:\nج\nالمادة التاسعة الثلاثون:\nد"
+    assert [a["article_no"] for a in arabic.split_articles(text)] == [1, 2, 3, 39]
