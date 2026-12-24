@@ -329,12 +329,37 @@ def article_for_viewer(article_id: int, user: dict | None) -> dict | None:
     return dict(a)
 
 
+TITLE_WEIGHT = 0.8  # سؤال فيه اسم النظام كله تقريباً
+LAW_WEIGHT = 1.8    # النظام الذي يحكم موضوع السؤال (app/plain_speech.py)
+RARE_IN_TITLES = 6  # كلمة لا ترد إلا في أسماء قليلة («التدخين») تدل على النظام وحدها، بخلاف «العمل» و«الخاصة»
+
+
+def title_match(query: str, titles: set[str]) -> tuple[dict[str, float], set[str]]:
+    """نصيب كل اسم وثيقة من كلمات السؤال موزوناً بندرة الكلمة (0 إلى 1)، والأسماء التي فيها كلمة نادرة من السؤال."""
+    asked = set(arabic.tokens(query)) - arabic.QUERY_FILLER
+    words = {t: {w for w in arabic.tokens(t) if len(w) > 2} for t in titles}
+    df = Counter(w for ws in words.values() for w in ws)
+    share, named = {}, set()
+    for title, ws in words.items():
+        if not (hit := ws & asked):
+            continue
+        weight = {w: math.log((len(titles) + 1) / df[w]) for w in ws}
+        share[title] = sum(weight[w] for w in hit) / (sum(weight.values()) or 1)
+        if share[title] >= 0.3 and any(df[w] <= RARE_IN_TITLES and len(w) > 3 for w in hit) and len(titles) > 50:
+            named.add(title)
+    return share, named
+
+
 def search_articles(query: str, *, limit: int = 8, domain: str | None = None, doc_type: str | None = None,
                     status: str | None = None, org_id: int | None = None, include_unapproved: bool = False,
                     include_drafts: bool = False, domains_boost: list[str] | None = None,
-                    domains_only: list[str] | None = None) -> list[dict]:
+                    domains_only: list[str] | None = None, topics: list | None = None) -> list[dict]:
     """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ."""
     toks = list(dict.fromkeys(arabic.tokens(query, expand=True)))
+    topics = topics or []
+    laws = {law for t in topics for law in t.laws}
+    titles, named = title_match(query, {r["title"] for r in q("SELECT DISTINCT title FROM documents")})
+    toks = list(dict.fromkeys([arabic.light_stem(arabic.normalize(w)) for t in topics for w in t.terms] + toks))
     if not toks:
         return []
     where, params = _eligible_filter(include_unapproved, org_id, include_drafts)
@@ -342,15 +367,16 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         where += " AND d.domain_code=?"
         params.append(domain)
     if domains_only:
-        where += f" AND (d.domain_code IS NULL OR d.domain_code IN ({','.join('?' * len(domains_only))}))"
-        params.extend(domains_only)
+        where += (f" AND (d.domain_code IS NULL OR d.domain_code IN ({','.join('?' * len(domains_only))})"
+                  f" OR d.title IN ({','.join('?' * len(laws | named))}))")
+        params.extend([*domains_only, *(laws | named)])
     if doc_type:
         where += " AND d.doc_type=?"
         params.append(doc_type)
     if status:
         where += " AND d.legal_status=?"
         params.append(status)
-    base = f"""SELECT a.id, a.document_id, a.version_id, a.article_no, a.label, a.text, d.title, d.issuer, d.doc_type,
+    base = f"""SELECT a.id, a.document_id, a.version_id, a.article_no, a.label, a.text, a.norm_text, d.title, d.issuer, d.doc_type,
                      d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, d.approval_mode, v.version_no,
                      v.review_status
               FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
@@ -368,7 +394,7 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
             title_toks = set(arabic.tokens(r["title"]))
             if not ref["title_hint"] or all(t in title_toks for t in ref["title_hint"]):
                 exact.add(aid)
-    fts_q = " OR ".join('"' + t.replace('"', "") + '"*' for t in toks[:30])
+    fts_q = " OR ".join('"' + t.replace('"', "") + '"*' for t in toks[:40])
     bm = {}
     try:
         for r in q("SELECT rowid, bm25(articles_fts) AS s FROM articles_fts WHERE articles_fts MATCH ?", (fts_q,)):
@@ -391,8 +417,11 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         if domains_boost and r["domain_code"] in domains_boost:
             s *= 1.25
         # تغطية الكلمات
-        cover = sum(1 for t in toks if t in arabic.normalize(r["text"]) or t in " ".join(arabic.tokens(r["text"])))
+        cover = sum(1 for t in toks if t in r["norm_text"])
         s *= 0.7 + 0.3 * min(cover / max(len(toks), 1) * 3, 1)
+        s *= 1 + TITLE_WEIGHT * titles.get(r["title"], 0.0)
+        if r["title"] in laws:
+            s *= LAW_WEIGHT
         if r["article_no"] == 0 and r["label"] == "الديباجة":
             s *= 0.5
         scored.append((s, aid))
@@ -400,7 +429,9 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     out = []
     for s, aid in scored[:limit]:
         r = dict(eligible[aid])
+        r.pop("norm_text")
         r["score"] = round(s, 4)
+        r["named_in_query"] = r["title"] in named
         r["match_reasons"] = _match_reasons(r, toks, aid in exact, ref, bm.get(aid, 0) > 0, sem.get(aid, 0) > 0, domains_boost)
         out.append(r)
     return out

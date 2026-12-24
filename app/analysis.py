@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-from . import arabic, library
+from . import arabic, library, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -37,6 +37,7 @@ def _is_negative(answer: str) -> bool:
 def classify(text: str) -> list[dict]:
     toks = set(arabic.tokens(text, expand=True))
     norm = arabic.normalize(text)
+    topics = plain_speech.topics(text)
     out = []
     for d in q("SELECT code, name_ar, keywords, parent_id FROM domains WHERE parent_id IS NULL"):
         kws = [k.strip() for k in d["keywords"].split(",") if k.strip()]
@@ -47,6 +48,7 @@ def classify(text: str) -> list[dict]:
                 score += 2 if nk in norm else 0
             elif arabic.light_stem(nk) in toks or nk in toks:
                 score += 1
+        score += 3 * sum(t.domain == d["code"] for t in topics)
         if score:
             out.append({"code": d["code"], "name_ar": d["name_ar"], "score": score})
     out.sort(key=lambda x: -x["score"])
@@ -355,6 +357,14 @@ def external_quota_exceeded(user_id: int) -> str | None:
 
 
 # ------------------------------------------------------------------ التحليل الكامل
+def retrieve(query_text: str, domains: list[str], org_id: int | None = None) -> list[dict]:
+    """المواد التي يُبنى عليها الجواب: بحث، ثم نطاق الوثيقة، ثم حد أدنى للدرجة، ثم صلة موضوعية."""
+    topics = plain_speech.topics(query_text)
+    found = library.search_articles(query_text, limit=24, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics)
+    found = [r for r in found if in_scope(query_text, r["title"])][:8]
+    return [r for r in found if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة" and topically_relevant(query_text, r, topics)]
+
+
 def run_analysis(case: dict, user: dict) -> dict:
     answers = rows(q("SELECT question_key, question, answer FROM case_answers WHERE case_id=? ORDER BY id", (case["id"],)))
     all_files = load_case_files(case["id"], user["id"])
@@ -372,10 +382,7 @@ def run_analysis(case: dict, user: dict) -> dict:
     prediction = arabic.asks_prediction(query_text)
     urgent = bool(URGENT_RX.search(arabic.normalize(query_text)) or URGENT_RX.search(query_text))
 
-    retrieved = library.search_articles(query_text, limit=24, org_id=user.get("org_id"), domains_boost=domains, domains_only=domains[:2] or None)
-    retrieved = [r for r in retrieved if in_scope(query_text, r["title"])][:8]
-    retrieved = [r for r in retrieved if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة"]
-    retrieved = [r for r in retrieved if topically_relevant(query_text, r)]
+    retrieved = retrieve(query_text, domains, user.get("org_id"))
     qtok = set(arabic.tokens(query_text, expand=True))
     provider = get_provider()
     consent_notice = None
@@ -689,14 +696,21 @@ def in_scope(query_text: str, title: str) -> bool:
     return title not in _GOVERNMENT_ONLY or bool(_GOVERNMENT_RX.search(q)) or arabic.normalize(title) in q
 
 
-def topically_relevant(query_text: str, article: dict) -> bool:
+def topically_relevant(query_text: str, article: dict, topics: list | None = None) -> bool:
     """بوابة صلة موضوعية قبل استخدام أي مادة في الإجابة (القسم 4 من الرسالة الثانية: الامتناع عند غياب السند).
     تُقبل المادة إذا شاركت السؤال في مفهومين جوهريين على الأقل، أو في مفهوم واحد هو كلمة مميِّزة لمجال المادة
     وغير مشتركة بين مجالين (مثل «إخلاء» للعقار). كلمة عامة أو ملتبسة واحدة لا تكفي («شركة» قد تعني صاحب العمل أو الشركة التجارية)."""
+    # النظام الذي يحكم الموضوع كُتب بغير ألفاظ السائل، فالمعيار فيه ألفاظ النظام في الموضوع نفسه
+    if terms := {w for t in topics or [] if article["title"] in t.laws for w in t.terms}:
+        words = set(arabic.tokens(article["text"]))
+        if len({arabic.light_stem(w) for w in terms} & words) >= 2:
+            return True
     concepts = substantive_overlap(query_text, article["text"])
     if len(set(concepts)) >= 2:
         return True
     if len(set(concepts)) == 1:
+        if article.get("named_in_query"):
+            return True
         kw = _domain_keyword_stems()
         c = concepts[0]
         owners = [code for code, ks in kw.items() if c in ks]
