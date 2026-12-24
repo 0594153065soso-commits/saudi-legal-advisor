@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 from . import authority, auto_approval, legal_registry as reg
-from . import boe, gazette_amend, library, pdf_articles, pdf_layout
+from . import amended, boe, gazette_amend, library, pdf_articles, pdf_layout
 from .db import q, q1, rows, tx
 
 log = logging.getLogger("sla.collect")
@@ -454,6 +454,8 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     created = library.create_document(meta, text, None)
     doc_id, vid = created["document_id"], created["version_id"]
     library.attach_original(vid, fname, mime, r.content, method)
+    if method == "boe-html":
+        amended.store(vid, r.content)
     with tx() as c:
         c.execute("""UPDATE documents SET doc_class=?, sector_code=?, publisher=?, collection_target_id=? WHERE id=?""",
                   (t["expected_class"], t["sector_code"], src["name_ar"], target_id, doc_id))

@@ -5,6 +5,7 @@
   python scripts/collect.py fetch --bundle-out DIR     الجلب نفسه مع تسجيل كل استجابة رسمية في حزمة قابلة للنقل
   python scripts/collect.py record FILE --bundle-out DIR  تسجيل قائمة روابط رسمية (رابط في كل سطر) وملفات PDF داخل صفحاتها، دون إدخالها
   python scripts/collect.py import-bundle DIR          استيراد حزمة سُجلت على جهاز آخر (تحقق من بصمة كل ملف ثم المسار نفسه)
+  python scripts/collect.py fill-amended [DIR ...]      النص القديم ونص التعديل للمواد المحجوبة في مكتبة حُمّلت قبل هذه الميزة
   python scripts/collect.py report [--json F] [--md F] أرقام فعلية من قاعدة البيانات
 ما يُنزّل يُعتمد آلياً فقط إن اجتاز شروط AUTO_APPROVAL_POLICY=official_source (app/auto_approval.py)، ويوسم
 «اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ». غير ذلك يبقى «قيد المراجعة» مع السبب."""
@@ -13,7 +14,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import bundle, collector, db, seed  # noqa: E402
+from app import amended, bundle, collector, db, seed  # noqa: E402
 
 
 def _arg(argv, name, default=None):
@@ -64,6 +65,8 @@ def main(argv):
             return 2
         print(json.dumps(collector.fetch_pending(bundle.ReplayFetcher(argv[2]), limit=int(_arg(argv, "--limit", "500")), delay=0,
                                                  acquired_via="bundle"), ensure_ascii=False))
+    elif cmd == "fill-amended":
+        print(json.dumps(amended.fill([Path(a) for a in argv[2:]]), ensure_ascii=False))
     elif cmd == "report":
         rep = collector.status_report()
         if _arg(argv, "--json"):

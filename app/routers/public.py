@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from .. import analysis, library
+from .. import amended, analysis, library
 from ..config import settings
 from ..llm import external_ai_info
 from ..db import q, q1, rows
@@ -64,7 +64,8 @@ def search(q_: str = Query("", alias="q"), domain: str | None = None, doc_type: 
         check_and_count(user, "searches")
     res = analysis.search_page(text, limit=10 if user else 5, domain=domain, doc_type=doc_type, status=status,
                                org_id=user.get("org_id") if user else None)
-    return {"results": [_slim(r) for r in res],
+    old = [] if domain or doc_type or status else analysis.amended_near(text, user.get("org_id") if user else None)
+    return {"results": [_slim(r) for r in res], "amended": old,
             "message": None if res else "لم نعثر في المصادر المعتمدة المتاحة لدينا على نتائج مطابقة."}
 
 
@@ -117,6 +118,7 @@ def get_document(doc_id: int, version_id: int | None = None, user=Depends(option
             raise HTTPException(404, "الإصدار غير متاح")
     if not staff:
         d["versions"] = [v for v in d["versions"] if v["review_status"] in ("approved", "superseded")]
+    d["amended"] = amended.of_version(d["shown_version_id"])
     return d
 
 

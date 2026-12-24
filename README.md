@@ -27,6 +27,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.lock
 ```
 على ويندوز استبدل `.venv/bin/` بـ `.venv\Scripts\`. صفحة معطوبة في الحزمة تُسجل بسببها ولا توقف البقية. لا يكرر الأمر ما حُمّل سابقاً.
 
+مكتبة حُمّلت قبل عرض المواد المعدلة تُكمَل مرة واحدة بـ `python scripts/collect.py fill-amended <مجلد الحزمة>`.
+
 ### التشغيل للتطوير
 ```bash
 pip install -r requirements.lock -r requirements-dev.txt
