@@ -36,14 +36,8 @@ def load_keys(path: Path) -> dict[str, str]:
     return keys
 
 
-def main() -> None:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    args = argparse.ArgumentParser()
-    args.add_argument("--port", type=int, default=8000)
-    args.add_argument("--no-browser", action="store_true")
-    opts = args.parse_args()
-    os.chdir(ROOT)
+def apply_local_settings() -> None:
+    """إعدادات هذا الجهاز ومفاتيحه. تستعملها أوامر الجمع أيضاً، وإلا شُفّرت الملفات بمفتاح مؤقت لا يُفتح بعدها."""
     from app import config  # يقرأ .env أولاً، فما فيه مقدم على ما يلي
     data = Path(os.environ.get("DATABASE_PATH", ROOT / "data" / "app.db")).resolve().parent
     defaults = {"PERSONAL_USE": "true", "API_DOCS": "false", "WARM_UP": "true", "STRICT_SOURCES": "true", "SEED_DEMO_DATA": "false"}
@@ -52,6 +46,17 @@ def main() -> None:
     for name, value in defaults.items():
         os.environ.setdefault(name, value)
     config.settings.__init__()  # الإعدادات نفسها بعد اكتمال المتغيرات
+
+
+def main() -> None:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    args = argparse.ArgumentParser()
+    args.add_argument("--port", type=int, default=8000)
+    args.add_argument("--no-browser", action="store_true")
+    opts = args.parse_args()
+    os.chdir(ROOT)
+    apply_local_settings()
     from app.main import app
     import uvicorn
     url = f"http://localhost:{opts.port}"
