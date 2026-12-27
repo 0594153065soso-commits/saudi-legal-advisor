@@ -368,6 +368,15 @@ def page_lines(page: str, lexicon: Counter) -> tuple[list, tuple[int, int]]:
         ended = bool(re.search("[.:؛،)]$", tokens[o - 1]))
         if (_ITEM.fullmatch(tok) and (ended or after != at[mine[0] - 1])) or (ended and after != at[mine[0] - 1] and end - mine[0] <= 3):
             at[mine[0]:end] = [None] * (end - mine[0])
+    # كلمة اتفق عليها القارئان في سطرها ولا مقابل لها عند النموذج في موضعها: نقص في قراءته
+    second_by_line = [{key(w) for w in words(ln["second"])} for ln in lines]
+    model_keys, first_keys, missing = [key(w) for w in model], [key(w) for w in first], Counter()
+    for x in _ops(first_keys, model_keys):
+        for j in range(x.src_start, x.src_end) if x.tag == "delete" else ():
+            k = first_keys[j]
+            around = model_keys[max(0, x.dest_start - 3):x.dest_start + 3]
+            if len(k) > 2 and k in second_by_line[first_line[j]] and lexicon[k] >= 3 and not any(k in q or _distance(k, q) <= 1 for q in around):
+                missing[first_line[j]] += 1
     following = None
     for i in range(len(model) - 1, -1, -1):
         if at[i] is None:
@@ -400,10 +409,23 @@ def page_lines(page: str, lexicon: Counter) -> tuple[list, tuple[int, int]]:
                 judged[o] = (w, "ok")
         elif (m := re.fullmatch(r"\(?(\d+)\)?[.،]?", w)) and spelled_out(int(m[1]), [key(x) for x in tokens[max(0, o - 3):o] + tokens[o + 1:o + 4]]):
             judged[o] = (w, "ok")
+    for n in missing:
+        last = max((o for o in range(len(tokens)) if line_of[o] == n), default=None)
+        if last is not None:
+            judged[last] = (judged[last][0] + " …", "risk")
+        else:                                               # السطر كله غائب
+            before = max((o for o in range(len(tokens)) if line_of[o] < n), default=0)
+            judged[before] = (judged[before][0] + " …", "risk")
+    if os.path.exists(page + ".seen"):                      # أسطر قورنت بصورتها بالعين: نصها يحل محل القراءة كله
+        for item in _load(page + ".seen"):
+            mine = [o for o in range(len(tokens)) if lines[line_of[o]]["box"] == item["box"]]
+            for o in mine:
+                judged[o] = ("", "ok")
+            judged[mine[0]] = (item["text"], "ok")
     grouped: dict[int, list] = {}
     for o, n in enumerate(line_of):
         grouped.setdefault(n, []).append(judged[o])
-    out = [(lines[n]["box"] if lines else [0, 0, 1, 1], toks) for n, toks in grouped.items()]
+    out = [(lines[n]["box"] if lines else [0, 0, 1, 1], [t for t in toks if t[0]]) for n, toks in grouped.items()]
     with Image.open(page + ".png") as im:
         return out, im.size
 
@@ -424,6 +446,8 @@ def _apply_recheck(again: list[dict], lines, tokens, judged, line_of, seen: set[
                     continue
                 if x.tag == "equal":
                     judged[o] = (w, "ok")
+                elif _COUNT.fullmatch(n) and n in seen and lexicon[k] < 3 and _distance(n, k) <= 1:
+                    judged[o] = (new[x.dest_start + d] + (re.search("[)،.]*$", w)[0]), "fix")   # «مانة» ثم «مائة»، ورآها قارئ آخر
                 elif not _has_digit(n + k) and not _sensitive(n) and not _sensitive(k) and lexicon[n] >= 3 and (n in seen or lexicon[k] < 1):
                     judged[o] = (new[x.dest_start + d] + (re.search("[.،؛:]*$", w)[0]), "fix")
 
@@ -474,6 +498,8 @@ def document_text(pages: list[str], lexicon: Counter) -> str:
             if (n < 4 or n >= len(lines) - 4) and (not k or repeated(k) or _FOOTER.search(" ".join(a for a, _ in tokens))):
                 continue                                    # رأس الصفحة وذيلها
             flags = {"doubt": readings.DOUBT, "risk": RISK, "absent": ABSENT}
+            while n >= len(lines) - 2 and tokens and tokens[-1][1] == "risk" and re.fullmatch(r"\d{1,3}", tokens[-1][0]):
+                tokens = tokens[:-1]                        # رقم الصفحة
             fragments.append((x * scale, (x + w) * scale, (y + h) * scale, " ".join(a + flags.get(v, "") for a, v in tokens)))
         out += pdf_layout.lines_from_fragments(fragments, height * scale)
     text = re.sub(rf"\s*{START}", "\n", "\n".join(out))
