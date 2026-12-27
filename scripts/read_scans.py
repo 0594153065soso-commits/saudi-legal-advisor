@@ -333,6 +333,7 @@ def page_lines(page: str, lexicon: Counter) -> tuple[list, tuple[int, int]]:
     """[(صندوق السطر، [(كلمة، حكمها)])] ومقاس الصورة. النموذج لا يحفظ الأسطر، فمواضعها من القارئ الأول."""
     from PIL import Image
     text = _MARKS.sub("", Path(page + ".model").read_text(encoding="utf-8"))
+    text = re.sub(r"([ء-ي]{2}\.)\d{1,3}(?=\s|$)", r"\1", text)      # رقم الحاشية ملتصق بآخر الجملة
     text = _HEADING.sub(lambda m: f" {START}المادة {m[1]}: ", _join_dates(text.replace("\f", "\n")))
     tokens = _STOP.sub(".", _NUMBERED.sub(lambda m: f" {START}مادة ({m[1]}) ", text)).split()
     model, owner = [], []
@@ -399,6 +400,7 @@ def page_lines(page: str, lexicon: Counter) -> tuple[list, tuple[int, int]]:
 
     if os.path.exists(page + ".again"):
         _apply_recheck(_load(page + ".again"), lines, tokens, judged, line_of, {key(w) for w in first + second}, lexicon)
+    _keep_likely_words(judged, line_of, lexicon)
     for o, (w, v) in enumerate(judged):
         if v != "risk":
             continue
@@ -428,6 +430,35 @@ def page_lines(page: str, lexicon: Counter) -> tuple[list, tuple[int, int]]:
     out = [(lines[n]["box"] if lines else [0, 0, 1, 1], [t for t in toks if t[0]]) for n, toks in grouped.items()]
     with Image.open(page + ".png") as im:
         return out, im.size
+
+
+def _keep_likely_words(judged: list, line_of: list[int], lexicon: Counter) -> None:
+    """ليس كل ما انفرد به النموذج زيادة: علامة البند في أول السطر، والكلمة أو الكلمتان في طرفه، كثيراً ما تفوت القارئين.
+    تبقى معلَّمة ليُنظر فيها، أما السلاسل الطويلة وأرقام الصفحات فتُحذف."""
+    last = 0
+    for o, (w, v) in enumerate(judged):                     # رقم بين قوسين لا يُحذف: يُقبل إن تلا ما قبله، ويُحجب غيره
+        if m := re.fullmatch(r"[وبلف]?\((\d{1,2})\)[.،:؛]?", w):
+            if v == "absent":
+                judged[o] = (w, "ok" if int(m[1]) == last + 1 else "risk")
+            last = int(m[1])
+    o = 0
+    while o < len(judged):
+        end = o
+        while end < len(judged) and judged[end][1] == "absent":
+            end += 1
+        if end == o:
+            o += 1
+            continue
+        starts = o == 0 or line_of[o - 1] != line_of[o]
+        sure = sum(1 for q in range(len(judged)) if line_of[q] == line_of[o] and judged[q][1] != "absent")
+        if starts and sure and _ITEM.fullmatch(judged[o][0]):
+            w = judged[o][0]
+            before = [int(re.match(r"\d+", x)[0]) for x, _ in judged[:o] if _ITEM.fullmatch(x) and x[0].isdigit()]
+            judged[o] = (w, "ok" if not w[0].isdigit() or w.startswith("1.") or before and before[-1] == int(re.match(r"\d+", w)[0]) - 1 else "doubt")
+        elif end - o <= 3 and sure >= 3 and all(lexicon[key(judged[q][0])] >= 3 and not _has_digit(key(judged[q][0])) for q in range(o, end)):
+            for q in range(o, end):
+                judged[q] = (judged[q][0], "risk" if _sensitive(key(judged[q][0])) else "doubt")
+        o = end
 
 
 def _apply_recheck(again: list[dict], lines, tokens, judged, line_of, seen: set[str], lexicon: Counter) -> None:
@@ -464,6 +495,8 @@ def fix_headings(text: str) -> str:
     for line in text.split("\n"):
         if (m := re.match(r"\W{0,3}(?:ال)?ماد\w{0,3}\s+([^:؛.\n]{3,40})\s*(?:[:؛.]|$)\s*(.*)", line)) and len(m[1].split()) <= 4:
             n, expected = arabic._ordinal_to_int(re.sub(r"\[.\]", "", m[1]).strip()), _ORDINALS.get(last + 1)
+            if n == 1 and last >= 3:                        # انتهى فهرس المحتويات وبدأ النص
+                last, expected = 0, _ORDINALS[1]
             if expected and n != last + 1 and (n is None or n <= last) and _distance(key(m[1]), key(expected)) <= 2:
                 n = last + 1
             if n in _ORDINALS and last < n <= last + 3:
@@ -494,8 +527,15 @@ def document_text(pages: list[str], lexicon: Counter) -> str:
     for lines, (_, height) in read:
         fragments = []
         for n, ((x, y, w, h), tokens) in enumerate(lines):
+            if n < 4:                                       # خانات الورق الرسمي حين تلتصق بأول السطر
+                while tokens and any(key(w) in ("التاريخ", "المرفقات", "الرقم") for w, _ in tokens[:3]) and (key(tokens[0][0]) in ("التاريخ", "المرفقات", "الرقم", "")):
+                    tokens = tokens[1:]
+                while tokens and n < 4 and tokens[0][0] == ":":
+                    tokens = tokens[1:]
             k = bare(tokens)
-            if (n < 4 or n >= len(lines) - 4) and (not k or repeated(k) or _FOOTER.search(" ".join(a for a, _ in tokens))):
+            line = " ".join(a for a, _ in tokens)
+            tail = bool(re.search("[.،؛]$", line)) and not _FOOTER.search(line) or k == "عشره"     # نهاية جملة، لا رأس صفحة
+            if (n < 4 or n >= len(lines) - 4) and (not k or repeated(k) and not tail or _FOOTER.search(line)):
                 continue                                    # رأس الصفحة وذيلها
             flags = {"doubt": readings.DOUBT, "risk": RISK, "absent": ABSENT}
             while n >= len(lines) - 2 and tokens and tokens[-1][1] == "risk" and re.fullmatch(r"\d{1,3}", tokens[-1][0]):
@@ -505,7 +545,9 @@ def document_text(pages: list[str], lexicon: Counter) -> str:
     text = re.sub(rf"\s*{START}", "\n", "\n".join(out))
     text = _STOP.sub(".", text).replace("..", ".")
     text = re.sub(r"(?<!\S)سنة(?:\[.\])?(?= (?:أشهر|أيام|آلاف))", "ستة", text)    # لا يقال «سنة أشهر»
+    text = re.sub(r"(?<!\S)ستة(?= (?:سنة|شهر|يوم|أخرى|هجرية|ميلادية|مالية|كاملة|واحدة)\b)", "ستة" + RISK, text)     # «ستة أخرى» هي «سنة أخرى»
     text = re.sub(r"[ \t]*\S+" + re.escape(ABSENT), "", text)
+    text = re.sub(r"(?m)^(المادة ال\w+)\n(عشرة?\s*:)", r"\1 \2", text)            # عنوان كُسر على سطرين
     return fix_headings(re.sub(r"\n\s+", "\n", text)).strip()
 
 

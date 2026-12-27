@@ -66,3 +66,50 @@ def test_page_lines_follow_the_scan(tmp_path):
     Path(page + ".model").write_text("يلتزم صاحب العمل بدفع أجر العامل. ب. خلال سبع أيام", encoding="utf-8")
     got = [" ".join(w for w, _ in toks) for _, toks in rs.page_lines(page, LEX)[0]]
     assert got == ["يلتزم صاحب العمل بدفع", "أجر العامل.", "ب. خلال سبع أيام"]
+
+
+def _keep(text, verdicts, lines=None):
+    judged = list(zip(text.split(), verdicts, strict=True))
+    rs._keep_likely_words(judged, lines or [0] * len(judged), rs.Counter({rs.key(w): 5 for w in "يلتزم صاحب العمل الواردة في نظام".split()}))
+    return [v for _, v in judged]
+
+
+def test_words_only_the_model_saw():
+    # علامة بند أول السطر وكلمة معروفة في آخره تبقيان، والهذيان الطويل ورقم الصفحة يُحذفان
+    assert _keep("ب. يلتزم صاحب العمل", ["absent", "ok", "ok", "ok"])[0] == "ok"
+    assert _keep("3. يلتزم صاحب العمل", ["absent", "ok", "ok", "ok"])[0] == "doubt"
+    assert _keep("يلتزم صاحب العمل الواردة في", ["ok"] * 3 + ["absent"] * 2)[3:] == ["doubt"] * 2
+    assert _keep("يلتزم صاحب العمل 12", ["ok"] * 3 + ["absent"])[3] == "absent"
+    assert _keep("يلتزم صاحب العمل " + "نظام " * 6, ["ok"] * 3 + ["absent"] * 6)[3:] == ["absent"] * 6
+
+
+def test_number_in_brackets_is_never_dropped():
+    assert _keep("(1) يلتزم (2) صاحب", ["ok", "ok", "absent", "ok"])[2] == "ok"
+    assert _keep("(1) يلتزم (7) صاحب", ["ok", "ok", "absent", "ok"])[2] == "risk"
+
+
+def test_contents_list_does_not_shift_the_numbering():
+    names = ["الأولى", "الثانية", "الثالثة", "الرابعة"]
+    text = rs.fix_headings("\n".join([f"المادة {n}: عنوان" for n in names] + [f"المادة {n}: نص" for n in names]))
+    assert [ln for ln in text.split("\n") if ln.startswith("المادة ")] == [f"المادة {n}:" for n in names] * 2
+
+
+def _page(tmp_path, name, rows):
+    image = pytest.importorskip("PIL.Image")
+    page = str(tmp_path / name)
+    image.new("L", (2000, 1000), 255).save(page + ".png")
+    Path(page + ".lines").write_text(json.dumps([{"box": [100, 100 + 60 * n, 1800, 40], "first": r, "second": r} for n, r in enumerate(rows)],
+                                                ensure_ascii=False), encoding="utf-8")
+    Path(page + ".model").write_text("\n".join(rows), encoding="utf-8")
+    return page
+
+
+def test_last_line_of_a_sentence_is_not_a_page_footer(tmp_path):
+    pages = [_page(tmp_path, f"00{n}", ["وزارة العمل", f"المادة {o}:", "يلتزم صاحب العمل بما ورد في", "القواعد."]) for n, o in enumerate(["الأولى", "الثانية", "الثالثة", "الرابعة"], 1)]
+    text = rs.document_text(pages, LEX)
+    assert "وزارة" not in text and text.count("القواعد.") == 4
+
+
+def test_six_other_means_another_year(tmp_path):
+    text = rs.document_text([_page(tmp_path, "001", ["يلتزم صاحب العمل لمدة ستة أخرى", "ثم لمدة ستة أشهر."])], LEX)
+    assert "ستة[!] أخرى" in text and "ستة أشهر" in text
