@@ -15,6 +15,7 @@
 استثناء واحد من الشرط 7 (قرار المالك D14، 2026-12-23): نصوص أم القرى المذكورة في GAZETTE_WITH_WARNING. الجريدة لا تذكر
 الحالة الحالية، فتُعتمد بطريقة auto_gazette وتبقى حالتها «غير متحقق منها»، ويظهر مع كل استخدام لها GAZETTE_LABEL.
 وبالطريقة نفسها النسخ الموحدة من الوزارة المختصة المذكورة في CONSOLIDATED_WITH_WARNING (auto_consolidated).
+والملف المصور الذي قُرئ آلياً وقورنت قراءته (app/readings.py) يُعتمد بطريقة auto_ocr، ويظهر معه OCR_LABEL.
 
 ما لا يجتاز يبقى «قيد المراجعة» مع سبب مكتوب. المعتمِد يُسجَّل حساب نظام غير قابل للدخول اسمه
 «الاعتماد الآلي (دون مراجعة بشرية)»، ولا يُسجَّل أبداً اعتماد آلي على أنه مراجعة بشرية. وكل استشهاد من وثيقة
@@ -25,7 +26,7 @@ import re
 import secrets
 import unicodedata
 
-from . import arabic, library
+from . import arabic, library, readings
 from .config import settings
 from .db import q1, tx
 from .security import audit
@@ -33,6 +34,7 @@ from .security import audit
 AUTO_LABEL = "اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ"
 CONSOLIDATED_LABEL = "نسخة نشرتها الجهة المختصة في موقعها — لم نتحقق من تعديلات بعد تاريخها ولا من حالتها الحالية، ولم يراجعها محامٍ"
 GAZETTE_LABEL = "النص كما نُشر في أم القرى — لم نتحقق من تعديلاته اللاحقة ولا من حالته الحالية، ولم يراجعه محامٍ"
+OCR_LABEL = "قُرئ آلياً من صورة الملف الرسمي وقد تبقى فيه أخطاء قراءة، فقارنه بالملف — لم نتحقق من تعديلاته ولا من حالته الحالية، ولم يراجعه محامٍ"
 SYSTEM_EMAIL = "auto-approval@system.invalid"
 SYSTEM_NAME = "الاعتماد الآلي (دون مراجعة بشرية)"
 # أنواع الجهات الحكومية التي ينشر موقعها النص أو الإجراء الرسمي
@@ -57,11 +59,12 @@ _STATUS_RE = re.compile(r"(?:الحالة|حالة\s+النظام|حالة\s+ا�
 
 
 # طرق اعتماد تُبقي الحالة «تحتاج إلى تحقق» ويظهر معها تنبيه، ونوع الجهة المسموح لكل منها
-WARNED_KINDS = {"auto_gazette": ("gazette",), "auto_consolidated": ("regulator", "legislative", "judicial")}
+WARNED_KINDS = {"auto_gazette": ("gazette",), "auto_consolidated": ("regulator", "legislative", "judicial"),
+                "auto_ocr": ("regulator", "legislative", "judicial")}
 
 
 def label(mode: str) -> str:
-    return {"auto_official": AUTO_LABEL, "auto_gazette": GAZETTE_LABEL, "auto_consolidated": CONSOLIDATED_LABEL}.get(mode, "اعتمده مراجع بشري")
+    return {"auto_official": AUTO_LABEL, "auto_gazette": GAZETTE_LABEL, "auto_consolidated": CONSOLIDATED_LABEL, "auto_ocr": OCR_LABEL}.get(mode, "اعتمده مراجع بشري")
 
 
 def enabled() -> bool:
@@ -105,6 +108,8 @@ def quality_checks(text: str, doc_class: str, method: str, extract_error: str | 
         "arabic": (ratio >= MIN_ARABIC_RATIO, f"نسبة الحروف العربية {ratio:.0%}"),
         "no_corruption": ((bad / max(len(text), 1)) <= MAX_BAD_CHAR_RATIO, f"{bad} رمزاً تالفاً"),
     }
+    if method == readings.METHOD:
+        checks["reading"] = readings.check(text)
     if method == "pdf-layout":
         # خط يبدل الأرقام بعضها ببعض أو يعكسها («2/6/4121» بدل 1424) يُكشف من التواريخ، وأرقام النص كله عندئذ لا يوثق بها
         dates = re.findall(r"(?<![\d/])\d{1,2} */ *\d{1,2} */ *(\d{4})(?![\d/])|(?<![\d/])(\d{4}) */ *\d{1,2} */ *\d{1,2}(?![\d/])",

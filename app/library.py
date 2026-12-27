@@ -7,7 +7,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import article_guide, arabic, meaning, understand
+from . import article_guide, arabic, legal_registry, meaning, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -206,7 +206,7 @@ def record_official_check(doc_id: int, checker_id: int, matches: bool, notes: st
                 c.execute("UPDATE documents SET legal_status=?, status_verified_by=?, status_verified_at=? WHERE id=?",
                           (status_confirmed, checker_id, ts, doc_id))
                 # تحقق إنسان من الحالة الحالية، فلم يعد تنبيه أم القرى صحيحاً
-                c.execute("UPDATE documents SET approval_mode='auto_official' WHERE id=? AND approval_mode IN ('auto_gazette','auto_consolidated')", (doc_id,))
+                c.execute("UPDATE documents SET approval_mode='auto_official' WHERE id=? AND approval_mode IN ('auto_gazette','auto_consolidated','auto_ocr')", (doc_id,))
         else:
             # عدم المطابقة يوقف الوثيقة فوراً حتى تُصحح
             c.execute("UPDATE documents SET is_enabled=0 WHERE id=?", (doc_id,))
@@ -351,14 +351,16 @@ def eligibility_clause(strict: bool | None = None) -> str:
     base = ("d.is_enabled=1 AND d.country='SA' AND d.doc_type!='draft' "
             "AND d.legal_status NOT IN ('draft','repealed','expired') AND d.superseded_by_document_id IS NULL "
             "AND d.repealed_by_document_id IS NULL AND (s.id IS NULL OR s.status!='stopped')")
+    today = now_iso()[:10]
+    base += "".join(f" AND COALESCE(d.official_url,'')!='{url}'" for url, day in legal_registry.REPLACED_FROM.items() if day <= today)
     if settings.strict_sources if strict is None else strict:
         # الوضع الصارم (إلزامي في الإنتاج): مصدر رسمي نشط + رابط رسمي + حالة نظامية موثقة بسجل تحقق، ولا بيانات تجريبية.
         # مكتبة المؤسسة الخاصة مستثناة لأنها سياسات المؤسسة نفسها وتبقى معزولة بـ org_id.
-        base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND (s.status='active' OR (d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated') AND s.status='needs_review'))"
+        base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND (s.status='active' OR (d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated','auto_ocr') AND s.status='needs_review'))"
                  " AND d.official_url IS NOT NULL"
                  " AND ((d.legal_status IN ('in_force','amended') AND d.status_verified_at IS NOT NULL)"
                  # قرار المالك D14: نصوص أم القرى المحددة تُستخدم مع تنبيه ظاهر رغم أن حالتها الحالية غير متحقق منها
-                 " OR (d.approval_mode IN ('auto_gazette','auto_consolidated') AND d.legal_status='unverified'))))")
+                 " OR (d.approval_mode IN ('auto_gazette','auto_consolidated','auto_ocr') AND d.legal_status='unverified'))))")
     return base
 
 

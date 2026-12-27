@@ -1,0 +1,8 @@
+# اختياري، لجهاز التجهيز وحده: قراءة ملفات PDF الرسمية المصورة (scripts/read_scans.py). التطبيق نفسه لا يحتاجها.
+# يلزم معها tesseract وllama.cpp والنماذج المجانية المذكورة في docs/24-scanned-documents.md
+-r requirements-collect.txt
+rapidfuzz==4.0.1
+pillow==13.0.0
+numpy==2.5.5
+onnxruntime==1.32.0
+PyYAML==6.0.5

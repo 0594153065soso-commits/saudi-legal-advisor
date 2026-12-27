@@ -19,7 +19,7 @@ jobs:
       - name: فحص الأسرار
         run: python scripts/check_secrets.py
       - name: تثبيت الاعتماديات المثبتة
-        run: pip install -r requirements.lock
+        run: pip install -r requirements.lock && pip install rapidfuzz==4.0.1 pillow==13.0.0  # الأخيرتان لاختبار scripts/read_scans.py
       - name: فحص ثغرات الاعتماديات (pip-audit)
         run: pip install pip-audit && pip-audit -r requirements.lock
       - name: فحص ترجمة Python
