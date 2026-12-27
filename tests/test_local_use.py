@@ -1,12 +1,15 @@
 """التشغيل على جهاز المستخدم: لا اتصال خارجي من الواجهة، ولا حدود باقات، ولا فقد لمفاتيح الملفات، ولا توقف استيراد بصفحة معطوبة."""
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from cryptography.fernet import Fernet
 
 import run_local
 from app import collector
@@ -96,3 +99,48 @@ def test_broken_markup_and_a_failing_page_do_not_stop_the_import(client, monkeyp
     assert rows[1]["document_id"]
     issuer = q1("SELECT issuer FROM documents WHERE id=?", (rows[1]["document_id"],))["issuer"]
     assert issuer.endswith("(جهة النشر)") and "المراجع" not in issuer
+
+
+def test_collect_commands_use_this_computers_keys_and_add_no_demo_data(tmp_path):
+    """أمر جمع يُشغّل وحده كان يشفر الأصول بمفتاح مؤقت ويضيف وثائق تجريبية."""
+    names = ("JWT_SECRET", "FILE_ENCRYPTION_KEY", "SEED_DEMO_DATA", "STRICT_SOURCES", "ADMIN_EMAIL", "ADMIN_PASSWORD")
+    env = {k: v for k, v in os.environ.items() if k not in names}
+    env |= {"DATABASE_PATH": str(tmp_path / "d" / "app.db"), "STORAGE_DIR": str(tmp_path / "d" / "files"), "PYTHONUTF8": "1"}
+    bundle = tmp_path / "b"
+    (bundle / "files").mkdir(parents=True)
+    page = "<p>نص الصفحة الرسمية</p>".encode()
+    sha = hashlib.sha256(page).hexdigest()
+    (bundle / "files" / sha).write_bytes(page)
+
+    def run(*args):
+        out = subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+        assert out.returncode == 0, out.stderr
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    assert run("scripts/collect.py", "restore-originals", str(bundle)) == {"readable": 0, "restored": 0, "missing": []}
+    con = sqlite3.connect(tmp_path / "d" / "app.db")
+    assert con.execute("SELECT (SELECT COUNT(*) FROM documents), (SELECT COUNT(*) FROM users WHERE email LIKE 'demo%')").fetchone() == (0, 0)
+    keys = json.loads((tmp_path / "d" / "local-secrets.json").read_text(encoding="utf-8"))
+
+    # أصل محفوظ بمفتاح ضاع، وآخر لا يوجد في الحزمة
+    con.execute("PRAGMA foreign_keys=OFF")
+    folder = tmp_path / "d" / "files" / "library"
+    folder.mkdir(parents=True, exist_ok=True)
+    source = con.execute("SELECT id FROM sources LIMIT 1").fetchone()[0]
+    for i, digest in ((1, sha), (2, "0" * 64)):
+        con.execute("INSERT INTO documents(id, uid, source_id, doc_type, issuer, title) VALUES (?,?,?,'law','جهة',?)", (i, f"u{i}", source, f"وثيقة {i}"))
+        con.execute("INSERT INTO document_versions(id, document_id, version_no, full_text, sha256, original_sha256, original_storage) VALUES (?,?,1,'','',?,?)",
+                    (i, i, digest, f"library/{digest}.bin"))
+        (folder / f"{digest}.bin").write_bytes(Fernet(Fernet.generate_key()).encrypt(page))
+    con.commit()
+    assert run("scripts/collect.py", "restore-originals", str(bundle)) == {"readable": 0, "restored": 1, "missing": ["وثيقة 2"]}
+    assert Fernet(keys["FILE_ENCRYPTION_KEY"].encode()).decrypt((folder / f"{sha}.bin").read_bytes()) == page
+    assert run("scripts/collect.py", "restore-originals", str(bundle)) == {"readable": 1, "restored": 0, "missing": ["وثيقة 2"]}
+
+
+def test_both_requirement_files_install_together():
+    def pins(name):
+        lines = [line.split("#")[0].split(";")[0].strip() for line in (ROOT / name).read_text(encoding="utf-8").splitlines()]
+        return dict(line.split("==") for line in lines if line)
+    lock, collect = pins("requirements.lock"), pins("requirements-collect.txt")
+    assert all(lock.get(n, v) == v for n, v in collect.items())

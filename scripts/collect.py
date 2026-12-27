@@ -6,15 +6,21 @@
   python scripts/collect.py record FILE --bundle-out DIR  تسجيل قائمة روابط رسمية (رابط في كل سطر) وملفات PDF داخل صفحاتها، دون إدخالها
   python scripts/collect.py import-bundle DIR          استيراد حزمة سُجلت على جهاز آخر (تحقق من بصمة كل ملف ثم المسار نفسه)
   python scripts/collect.py fill-amended [DIR ...]      النص القديم ونص التعديل للمواد المحجوبة في مكتبة حُمّلت قبل هذه الميزة
+  python scripts/collect.py restore-originals DIR ...   إعادة حفظ الأصول التي لا تُفتح (مفتاح ضائع) من ملفات الحزمة بعد مطابقة بصمتها
   python scripts/collect.py report [--json F] [--md F] أرقام فعلية من قاعدة البيانات
 ما يُنزّل يُعتمد آلياً فقط إن اجتاز شروط AUTO_APPROVAL_POLICY=official_source (app/auto_approval.py)، ويوسم
 «اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ». غير ذلك يبقى «قيد المراجعة» مع السبب."""
 import json
+import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import amended, bundle, collector, db, seed  # noqa: E402
+import run_local  # noqa: E402
+from app import amended, bundle, collector, db, library, seed  # noqa: E402
+from app.config import settings  # noqa: E402
+
+SAVES_ORIGINALS = ("fetch", "import-bundle", "restore-originals")
 
 
 def _arg(argv, name, default=None):
@@ -38,6 +44,10 @@ def to_markdown(rep: dict) -> str:
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "report"
+    # الأصول تُشفر عند الحفظ: لا يُحفظ أصل إلا بمفتاح باقٍ، وعلى جهاز المستخدم بمفتاح المنصة نفسه وبلا بيانات تجريبية
+    keys = Path(settings.db_path).resolve().parent / "local-secrets.json"
+    if settings.env != "production" and (keys.exists() or (cmd in SAVES_ORIGINALS and not os.environ.get("FILE_ENCRYPTION_KEY"))):
+        run_local.apply_local_settings()
     db.migrate()
     seed.seed()
     if cmd == "sync":
@@ -67,6 +77,8 @@ def main(argv):
                                                  acquired_via="bundle"), ensure_ascii=False))
     elif cmd == "fill-amended":
         print(json.dumps(amended.fill([Path(a) for a in argv[2:]]), ensure_ascii=False))
+    elif cmd == "restore-originals":
+        print(json.dumps(library.restore_originals([Path(a) for a in argv[2:]]), ensure_ascii=False))
     elif cmd == "report":
         rep = collector.status_report()
         if _arg(argv, "--json"):

@@ -29,6 +29,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.lock
 
 مكتبة حُمّلت قبل عرض المواد المعدلة تُكمَل مرة واحدة بـ `python scripts/collect.py fill-amended <مجلد الحزمة>`.
 
+أوامر الجمع تستعمل مفاتيح جهازك من `data/local-secrets.json` تلقائياً. إن كانت مكتبتك حُمّلت بإصدار أقدم ولا تُفتح ملفاتها الأصلية، أعد حفظها من الحزمة: `python scripts/collect.py restore-originals <مجلد الحزمة>`. لا يمس الأمر ملفاً يُفتح ولا ملفاتك المرفوعة.
+
 ### التشغيل للتطوير
 ```bash
 pip install -r requirements.lock -r requirements-dev.txt

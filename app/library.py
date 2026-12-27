@@ -117,6 +117,32 @@ def read_original(version_id: int) -> tuple[dict, bytes]:
     return dict(v), data
 
 
+def restore_originals(bundle_dirs: list) -> dict:
+    """يعيد حفظ أصل لا يُفتح (مفقود أو مشفر بمفتاح ضاع) من ملفات الحزمة، إن طابقت بصمته المسجلة. ما يُفتح لا يُمس."""
+    from pathlib import Path
+    from .security import encrypt
+    out = {"readable": 0, "restored": 0, "missing": []}
+    for v in q("SELECT v.id, v.original_sha256 sha, v.original_storage key, d.title FROM document_versions v "
+               "JOIN documents d ON d.id=v.document_id WHERE v.original_storage IS NOT NULL"):
+        try:
+            read_original(v["id"])
+            out["readable"] += 1
+            continue
+        except Exception:  # noqa: BLE001 — أي سبب يمنع فتحه يعالج بالطريقة نفسها
+            pass
+        data = next((p.read_bytes() for d in bundle_dirs if (p := Path(d) / "files" / str(v["sha"])).is_file()), None)
+        if data is None or hashlib.sha256(data).hexdigest() != v["sha"]:
+            out["missing"].append(v["title"])
+            continue
+        path = Path(settings.storage_dir) / v["key"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = path.with_suffix(".new")
+        fresh.write_bytes(encrypt(data))
+        fresh.replace(path)
+        out["restored"] += 1
+    return out
+
+
 EXTRACTION_QUALITY = {"unknown": "غير مقيّمة", "good": "جيدة (طابقها إنسان بالأصل)", "needs_review": "تحتاج مراجعة", "poor": "ضعيفة"}
 
 
