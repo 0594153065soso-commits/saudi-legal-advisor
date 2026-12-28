@@ -41,8 +41,11 @@ def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, f
     named = plain_speech.topics(meant.text) or plain_speech.topics(text)
     if meant.outside or not (meant.legal or named or article_guide.wanted(meant.text)):
         return meant.text, [], None
-    return meant.text, named + [
-        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight, tuple(sorted(meant.wide[law]))) for law, weight in meant.laws.items()], meant.closeness
+    topics = named + [
+        plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight, tuple(sorted(meant.wide[law]))) for law, weight in meant.laws.items()]
+    if outside_labor_law(meant.text):
+        topics = [t for t in topics if not set(t.laws) <= _LABOR_LAW]
+    return meant.text, topics, meant.closeness
 
 
 def classify(text: str) -> list[dict]:
@@ -726,15 +729,29 @@ _GOVERNMENT_RX = re.compile(r"حكوم|وزار|الدول[ةه]|بلدي|اما
 _SIDE_DOCUMENTS = {
     "ضوابط تسلم المؤجر الأصول المنقولة": r"منقول|تمويل|تاجير سيار|سياره",
     "جدول مخالفات الأحكام النظامية الخاصة بضبط العلاقة بين المؤجر والمستأجر": r"مخالف|غرام|عقوب|شكو[يى]|بلاغ",
+    "جدول تصنيف المخالفات والعقوبات المقررة لنظام المساهمات العقارية ولائحته التنفيذية": r"مخالف|غرام|عقوب|جزاء|شكو[يى]|بلاغ",
     "ضوابط تصحيح مخالفات الأحكام النظامية الخاصة بضبط العلاقة بين المؤجر والمستأجر": r"مخالف|غرام|عقوب|تصحيح",
     "ضوابط صرف المكافآت التشجيعية للمبلغين عن مخالفات الأحكام النظامية الخاصة بضبط العلاقة بين المؤجر والمستأجر": r"مكاف|بلاغ|ابلغ|مبلغ عن",
     "ضوابط النظر والبت في الاعتراضات على قيمة الأجرة الإجمالية المحددة للعقارات الشاغرة": r"شاغر|اعتر",
 }
 
 
+# «يستثنى من تطبيق أحكام هذا النظام… العمالة المنزلية… وعمال الزراعة والرعاة الخاصون» (المادة 7 من نظام العمل)، ولكل منهم لائحته.
+# «السائق» وحده لا يكفي: قد يكون سائق شركة.
+_LABOR_LAW = {"نظام العمل", "اللائحة التنفيذية لنظام العمل"}
+_NOT_UNDER_LABOR_LAW_RX = re.compile(r"شغال[هت]|خادم[هت]|خدام[هت]|(?:عامل|عامل[هت]|عمال[هت]?) (?:ال)?منزلي|(?:سايق|سواق) (?:ال)?(?:خاص|منزل|بيت)|راعي (?:ال)?(?:غنم|ابل|حلال|مواشي)|(?:عامل|عمال) (?:ال)?(?:زراع[هة]|مزرع[هة])")
+
+
+def outside_labor_law(query_text: str) -> bool:
+    q = arabic.normalize(query_text)
+    return bool(_NOT_UNDER_LABOR_LAW_RX.search(q)) and "نظام العمل" not in q
+
+
 def in_scope(query_text: str, title: str) -> bool:
     """لا يُستشهد بوثيقة فرعية إلا إذا ذكر السؤال موضوعها، ولا بنظام خاص بالجهات الحكومية إلا إذا ذكر السؤال جهة حكومية أو ذكر النظام نفسه."""
     q = arabic.normalize(query_text)
+    if title in _LABOR_LAW and outside_labor_law(query_text):
+        return False
     if title in _SIDE_DOCUMENTS and not re.search(_SIDE_DOCUMENTS[title], q):
         return False
     return title not in _GOVERNMENT_ONLY or bool(_GOVERNMENT_RX.search(q)) or arabic.normalize(title) in q

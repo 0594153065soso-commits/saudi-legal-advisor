@@ -113,3 +113,11 @@ def test_last_line_of_a_sentence_is_not_a_page_footer(tmp_path):
 def test_six_other_means_another_year(tmp_path):
     text = rs.document_text([_page(tmp_path, "001", ["يلتزم صاحب العمل لمدة ستة أخرى", "ثم لمدة ستة أشهر."])], LEX)
     assert "ستة[!] أخرى" in text and "ستة أشهر" in text
+
+
+def test_article_heading_on_top_of_a_page_is_kept(tmp_path):
+    """عناوين المواد متشابهة، فإن بدأت بها صفحات كثيرة فهي عناوين لا رأس صفحة متكرر."""
+    names = ["الحادية والعشرون", "الثانية والعشرون", "الثالثة والعشرون", "الرابعة والعشرون"]
+    pages = [_page(tmp_path, f"00{n}", ["وزارة العمل", f"المادة {o}:", "يلتزم صاحب العمل بما ورد في", "القواعد."]) for n, o in enumerate(names, 1)]
+    text = rs.document_text(pages, LEX)
+    assert "وزارة" not in text and [ln for ln in text.split("\n") if ln.startswith("المادة")] == [f"المادة {o}:" for o in names]

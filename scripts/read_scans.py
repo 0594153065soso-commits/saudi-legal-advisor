@@ -535,6 +535,7 @@ def document_text(pages: list[str], lexicon: Counter) -> str:
             k = bare(tokens)
             line = " ".join(a for a, _ in tokens)
             tail = bool(re.search("[.،؛]$", line)) and not _FOOTER.search(line) or k == "عشره"     # نهاية جملة، لا رأس صفحة
+            tail = tail or bool(re.match(r"\W{0,3}(?:ال)?ماد[ةه]\s+(?:ال|\()", line)) and len(line.split()) <= 5     # عنوان مادة في أول الصفحة
             if (n < 4 or n >= len(lines) - 4) and (not k or repeated(k) and not tail or _FOOTER.search(line)):
                 continue                                    # رأس الصفحة وذيلها
             flags = {"doubt": readings.DOUBT, "risk": RISK, "absent": ABSENT}
