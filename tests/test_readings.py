@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app import auto_approval, collector, legal_registry as reg, readings
+from app import arabic, auto_approval, collector, legal_registry as reg, readings
 from app.db import q, q1, tx
 from tests.test_collection import add_target, fake
 
@@ -67,3 +67,20 @@ def test_shipped_readings_are_complete():
         assert "[!]" not in text and "[-]" not in text and "\ue000" not in text
         checks = auto_approval.quality_checks(text, reg.DOC_TYPE_TO_CLASS[r["doc_type"]], readings.METHOD, None)
         assert all(c["ok"] for c in checks.values()), (r["title"], checks)
+
+
+def test_penalties_table_keeps_every_item_with_its_penalty():
+    """جدول مخالفات المساهمات العقارية: 26 بنداً، ومع كل بند عقوبته لكل فئة، وحاشية الجدول التي تلزم المخالف بالتصحيح."""
+    sha = next(k for k, r in readings.catalog().items() if r["title"].startswith("جدول تصنيف المخالفات"))
+    items = arabic.split_articles(readings.read(readings.catalog()[sha]["url"], sha)["text"])
+    assert [a["article_no"] for a in items] == list(range(1, 27))
+    for a in items:
+        assert "العقوبة" in a["text"] and "عشرة أيام عمل" in a["text"]
+        sizes = [w in a["text"] for w in ("المساهمات الكبيرة:", "المساهمات المتوسطة:", "المساهمات الصغيرة:")]
+        assert all(sizes) or not any(sizes) and "(المساهمات الكبيرة والمتوسطة والصغيرة)" in a["text"], a["label"]
+
+
+def test_no_article_is_missing_from_the_shipped_readings():
+    for sha, r in readings.catalog().items():
+        numbers = [a["article_no"] for a in arabic.split_articles(readings.read(r["url"], sha)["text"]) if a["article_no"]]
+        assert numbers == list(range(1, len(numbers) + 1)), (r["title"], numbers)

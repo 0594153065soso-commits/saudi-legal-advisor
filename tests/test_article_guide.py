@@ -37,3 +37,14 @@ def test_article_is_found_by_its_text_only():
 
 def test_guide_words_are_known_to_the_speller():
     assert guide.arabic.normalize("يأذيني") in understand._LEXICON_VOCAB
+
+
+def test_domestic_workers_are_not_answered_from_the_labor_law(client):
+    from app import analysis
+    regulation = guide._LAWS["منزلية"]
+    for said in ("ساعات عمل العامل المنزلي والإجازة", "كم مكافأة نهاية الخدمة للخادمة", "راعي الغنم ما أخذ راتبه"):
+        assert not analysis.in_scope(said, "نظام العمل") and analysis.in_scope(said, regulation), said
+        assert not any("نظام العمل" in t.laws for t in analysis.read_question(said)[1]), said
+    for said in ("راتبي متأخر شهرين", "راتب السواق متأخر", "راعي البيت رفع الإيجار", "وش يقول نظام العمل عن الشغالة"):
+        assert analysis.in_scope(said, "نظام العمل"), said
+    assert {law for law, _ in guide.wanted("إجازة العاملة المنزلية")} == {regulation}
