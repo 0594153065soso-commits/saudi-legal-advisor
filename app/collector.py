@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
 from . import authority, auto_approval, legal_registry as reg
-from . import amended, boe, gazette_amend, library, pdf_articles, pdf_layout
+from . import amended, boe, gazette_amend, library, pdf_articles, pdf_layout, readings
 from .db import q, q1, rows, tx
 
 log = logging.getLogger("sla.collect")
@@ -243,12 +243,19 @@ PRINT_LAG = dt.timedelta(days=45)
 
 
 def gazette_evidence(g: dict) -> str:
+    if g.get("start_proof"):
+        return f"يبدأ العمل بها في {g['starts_about']} بحسب {g['start_proof']}."
     note = f"أُضيف النص إلى موقع أم القرى في {g['site_date']}، وهو ليس بالضرورة تاريخ العدد المطبوع."
     return note + (f" بدء العمل التقديري: قرابة {g['starts_about']}." if g["starts_about"] else " لم يُقرأ من النص موعد بدء العمل.")
 
 
 def not_started(g: dict | None) -> list[str]:
-    if not g or not g["starts_about"] or dt.date.fromisoformat(g["starts_about"]) + PRINT_LAG <= dt.date.today():
+    if not g or not g["starts_about"]:
+        return []
+    starts = dt.date.fromisoformat(g["starts_about"])
+    if g.get("start_proof"):       # تاريخ من قرار الاعتماد نفسه، فلا هامش للعدد المطبوع
+        return [f"لم يبدأ العمل به بعد: يبدأ في {starts} بحسب {g['start_proof']}"] if starts > dt.date.today() else []
+    if starts + PRINT_LAG <= dt.date.today():
         return []
     return [f"لم يثبت بدء العمل به: يبدأ قرابة {g['starts_about']} بحسب نصه وتاريخ إضافته إلى الموقع"]
 
@@ -419,12 +426,17 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
     mime, fname = detect_kind(r)
     own = authority.read(url, r.content)
     text, method, err = (own.text, own.method, None) if own else extract(mime, fname, r.content)
+    reading = readings.read(url, digest) if mime == "application/pdf" else None
+    if reading:
+        text, method, err = reading["text"], readings.METHOD, None
     if err:
         _log(run_id, "extract", url, "extract_failed", source_id=src["id"], target_id=target_id, detail=err)
     if method == "pdf-layout" and t["expected_class"] in auto_approval.ARTICLE_CLASSES:
         text = pdf_articles.in_order(text, quotes_parent_law=url in reg.QUOTES_PARENT_LAW)
     page_text = own.page_text or text if own else html_to_text(r.content) if mime == "text/html" else text
     gazette = parse_gazette(page_text) if src["allowed_domain"] == GAZETTE_DOMAIN and mime == "text/html" else None
+    if gazette and url in reg.GAZETTE_STARTS:
+        gazette["starts_about"], gazette["start_proof"] = reg.GAZETTE_STARTS[url]
     amendment, amended_note = reg.KNOWN_LATER_AMENDMENTS.get(url), ""
     if gazette:
         text = gazette["text"]
@@ -444,7 +456,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
             boe_blockers = ["صفحة فيها تعديلات ولم يُعرف تركيبها، ومتن المادة المعدلة هو نصها القديم"]
     meta = {
         "title": gazette["title"] if gazette else t["title"],
-        "status_evidence": gazette_evidence(gazette) + amended_note if gazette else reg.CONSOLIDATED_WITH_WARNING.get(url),
+        "status_evidence": gazette_evidence(gazette) + amended_note if gazette else reading["note"] if reading else reg.CONSOLIDATED_WITH_WARNING.get(url),
         "doc_type": t["expected_doc_type"],
         "issuer": f"{src['name_ar']} (جهة النشر)", "source_id": src["id"],
         "domain_code": q1("SELECT case_domain_code FROM legal_sectors WHERE code=?", (t["sector_code"],))["case_domain_code"],
@@ -471,7 +483,7 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
                                      if url in reg.CONSOLIDATED_WITH_WARNING and mime == "application/pdf" and method != "pdf-layout" else []),
                                   warned_mode="auto_gazette" if gazette and (gazette["starts_about"] or url in reg.GAZETTE_START_UNREAD)
                                   and url in reg.GAZETTE_WITH_WARNING
-                                  else "auto_consolidated" if url in reg.CONSOLIDATED_WITH_WARNING else None)
+                                  else "auto_ocr" if reading else "auto_consolidated" if url in reg.CONSOLIDATED_WITH_WARNING else None)
     with tx() as c:
         res = f"معتمدة آلياً ({auto['status'] or 'مع تنبيه: حالته الحالية غير متحقق منها'})" if auto["approved"] else "قيد المراجعة: " + "؛ ".join(auto["reasons"])
         c.execute("UPDATE collection_targets SET auto_result=? WHERE id=?", (res[:1000], target_id))
@@ -578,8 +590,8 @@ def status_report() -> dict:
         "official_with_original": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id
                                         WHERE {official} AND v.original_sha256 IS NOT NULL"""),
         "official_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved}"),
-        "official_auto_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated')"),
-        "official_auto_warned": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_gazette','auto_consolidated')"),
+        "official_auto_approved": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated','auto_ocr')"),
+        "official_auto_warned": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND {approved} AND d.approval_mode IN ('auto_gazette','auto_consolidated','auto_ocr')"),
         "official_pending_auto_rejected": n("SELECT COUNT(*) n FROM collection_targets WHERE auto_result LIKE 'قيد المراجعة%'"),
         "acquired_via_bundle": n(f"SELECT COUNT(*) n FROM documents d WHERE {official} AND d.acquired_via='bundle'"),
         "official_pending_review": n(f"""SELECT COUNT(DISTINCT d.id) n FROM documents d JOIN document_versions v ON v.document_id=d.id

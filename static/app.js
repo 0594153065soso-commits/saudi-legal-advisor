@@ -71,6 +71,7 @@ function statusBadge(code, label) {
 const autoBadge = (mode) => (mode === "auto_official" ? h("span", { class: "badge", title: "أُخذ النص آلياً من الجهة الحكومية الرسمية واجتاز فحوصاً آلية، ولم يراجعه محامٍ" }, "اعتُمد آلياً من المصدر الرسمي — لم يراجعه محامٍ") : null);
 const STATUS_WARNINGS = {
   auto_gazette: "النص كما نُشر في أم القرى — لم نتحقق من تعديلاته اللاحقة ولا من حالته الحالية، ولم يراجعه محامٍ",
+  auto_ocr: "قُرئ آلياً من صورة الملف الرسمي وقد تبقى فيه أخطاء قراءة، فقارنه بالملف — لم نتحقق من تعديلاته ولا من حالته الحالية، ولم يراجعه محامٍ",
   auto_consolidated: "نسخة نشرتها الجهة المختصة في موقعها — لم نتحقق من تعديلات بعد تاريخها ولا من حالتها الحالية، ولم يراجعها محامٍ",
 };
 const approvalBadge = (mode) => (STATUS_WARNINGS[mode] ? h("span", { class: "badge warn" }, STATUS_WARNINGS[mode]) : autoBadge(mode));

@@ -45,6 +45,7 @@ uvicorn app.main:app --reload --port 8000
 يعمل دون أي مفتاح خارجي: المزود الافتراضي `extractive` يستخرج الجمل الداعمة حرفياً من المقاطع المسترجعة ولا يولد نصاً قانونياً من عنده. لتفعيل Claude: `LLM_PROVIDER=anthropic` و`ANTHROPIC_API_KEY=...` (خدمة مدفوعة تحتاج موافقتك). في الحالتين يمر الناتج على مرحلة التحقق نفسها.
 
 البحث بالعامية السعودية محلي ومجاني: [docs/22-local-search.md](docs/22-local-search.md)، وترتيب المواد: [docs/23-article-ranking.md](docs/23-article-ranking.md).
+الملفات الرسمية المصورة وكيف قُرئت: [docs/24-scanned-documents.md](docs/24-scanned-documents.md).
 
 ## البنية
 
