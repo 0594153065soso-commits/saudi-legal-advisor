@@ -1,0 +1,104 @@
+"""اعتماد المواد المعدلة: لا يُكتب إلا ما ورد حرفياً في المصدر، والنص السابق يبقى، وأي اختلاف يوقف العملية قبل الكتابة."""
+import copy
+
+import pytest
+
+from app import adoption, amended, boe, collector, legal_registry, library
+from app.db import q, q1, tx
+from tests.test_boe import item
+from tests.test_collection import add_target, fake
+
+OLD, NEW = "يعاقب من يعطل الطاحونة البنفسجية بمئة ريال.", "يعاقب من يعطل الطاحونة البنفسجية أو يتلفها بألف ريال."
+NOTE = "عُدلت هذه المادة وذلك بموجب المرسوم الملكي رقم (م/9) وتاريخ 1445/1/1هـ. النص بعد التعديل محل مراجعة: " + NEW
+HEAD_OLD = "يدير الطاحونة البنفسجية مشرف متفرغ."
+HEAD_NOTE = "عُدل العنوان الفرعي بموجب قرار مجلس الوزراء رقم (9) وتاريخ 1445/1/1هـ ليكون: المشرف ومساعدوه"
+OTHER_NOTE = "عُدلت الفقرة (1) والفقرة (3) من هذه المادة بموجب المرسوم الملكي رقم (م/1) وتاريخ 1440/1/1هـ."
+LAW, GONE = "نظام اصطناعي للطواحين", "نظام اصطناعي للمراكب الشراعية"
+URL = "https://laws.boe.gov.sa/BoeLaws/Laws/LawDetails/00000000-0000-0000-0000-0000000000ad/1"
+URL2 = URL.replace("ad/1", "ae/1")
+
+
+def collect(title, url, items):
+    page = f"<html><body><h1>{title}</h1><p>الحالة</p><p>ساري</p>{''.join(items)}</body></html>".encode()
+    tid = add_target(title, url)
+    collector.fetch_target(tid, fake({url: collector.Resp(200, page, "text/html"), "*": collector.Resp(404, b"", "text/plain")}))
+    doc = q1("SELECT document_id d FROM collection_targets WHERE id=?", (tid,))["d"]
+    with tx() as c:
+        v = c.execute("SELECT id FROM document_versions WHERE document_id=?", (doc,)).fetchone()[0]
+        c.execute("UPDATE document_versions SET review_status='approved' WHERE id=?", (v,))
+        c.execute("UPDATE documents SET current_version_id=?, is_enabled=1 WHERE id=?", (v, doc))
+    return doc
+
+
+def entry(label, old, new, change="text", amendment=None):
+    return {"law": LAW, "url": URL, "label": label, "change": change, "old_text": old, "new_text": new, "amendment": amendment,
+            "instrument": "مرسوم ملكي رقم م/9", "published": "2023-08-01", "effective_on": "2023-08-01", "effective": "من تاريخ النشر (مستنتج)",
+            "sources": [{"name": "أ", "url": URL, "sha256": "0"}, {"name": "ب", "url": URL, "sha256": "1"}], "note": None}
+
+
+BATCH = {"batch": "تجربة", "report": "r", "approved_on": "2026-01-01", "approval": "موافقة.",
+         "articles": [entry("المادة (2)", OLD, NEW), entry("المادة (3)", HEAD_OLD, HEAD_OLD, "heading_only", "المشرف ومساعدوه")],
+         "replaced": [{"law": GONE, "url": URL2, "replaced_on": "2026-01-01", "evidence": "حل محله نظام أحدث.", "sources": []}]}
+
+
+@pytest.fixture(scope="module")
+def docs(client):
+    return (collect(LAW, URL, [item("المادة الأولى", "يسري هذا النظام على الطواحين."), item("المادة الثانية", OLD, NOTE),
+                               item("المادة الثالثة", HEAD_OLD, HEAD_NOTE), item("المادة الرابعة", "نص قديم رابع للطاحونة.", OTHER_NOTE)]),
+            collect(GONE, URL2, [item("المادة الأولى", "يحظر إبحار المركب القرمزي ليلاً.")]))
+
+
+def broken(**change):
+    b = copy.deepcopy(BATCH)
+    b["articles"][0].update(change)
+    return b
+
+
+@pytest.mark.parametrize("change", [{"new_text": NEW + " ويسجن."}, {"old_text": OLD + " زيادة"}, {"effective_on": "2999-01-01"},
+                                    {"label": "المادة (1)"}, {"law": "نظام آخر"}])
+def test_any_difference_stops_everything_before_writing(docs, monkeypatch, change):
+    monkeypatch.setattr(adoption, "load", lambda _: broken(**change))
+    before = [tuple(r) for r in q("SELECT id, current_version_id, legal_status FROM documents")], q1("SELECT COUNT(*) n FROM document_versions")["n"]
+    with pytest.raises(adoption.Mismatch):
+        adoption.run("x", apply=True)
+    assert before == ([tuple(r) for r in q("SELECT id, current_version_id, legal_status FROM documents")], q1("SELECT COUNT(*) n FROM document_versions")["n"])
+
+
+def test_adoption_keeps_the_old_version_and_the_review_record(client, docs, monkeypatch):
+    law, gone = docs
+    monkeypatch.setattr(adoption, "load", lambda _: BATCH)
+    old_vid = q1("SELECT current_version_id v FROM documents WHERE id=?", (law,))["v"]
+    old_text = q1("SELECT full_text t FROM document_versions WHERE id=?", (old_vid,))["t"]
+    assert any("القرمزي" in r["text"] for r in library.search_articles("إبحار المركب القرمزي", limit=50))
+    assert adoption.run("x")["applied"] is False and q1("SELECT current_version_id v FROM documents WHERE id=?", (law,))["v"] == old_vid
+
+    done = adoption.run("x", apply=True)
+    assert done["applied"] and (adoption.Path(adoption.settings.db_path).parent / done["backup"]).is_file()
+    vid = q1("SELECT current_version_id v FROM documents WHERE id=?", (law,))["v"]
+    text = {a["label"]: a["text"] for a in q("SELECT label, text FROM articles WHERE version_id=?", (vid,))}
+    assert text["المادة (2)"] == NEW and text["المادة (3)"] == HEAD_OLD and text["المادة (4)"] == boe.UNMERGED
+    # السابق محفوظ كما كان، وما لم يُعتمد يبقى محجوباً بجانب تعديله
+    assert q1("SELECT full_text t FROM document_versions WHERE id=?", (old_vid,))["t"] == old_text
+    assert amended.of_version(old_vid)["المادة (2)"]["old_text"] == OLD and set(amended.of_version(vid)) == {"المادة (4)"}
+    assert library.read_original(vid)[1] == library.read_original(old_vid)[1]
+    shown = client.get(f"/api/library/documents/{law}").json()
+    assert shown["adopted"]["المادة (2)"]["old_text"] == OLD and "مستنتج" in shown["adopted"]["المادة (2)"]["effective"]
+    # الإجابات ترى النص المعتمد وحده، والنظام الذي حل محله غيره يخرج منها ويبقى في المكتبة
+    found = [r["text"] for r in library.search_articles("عقوبة تعطيل الطاحونة البنفسجية", limit=50)]
+    assert NEW in found and OLD not in found
+    assert not any("القرمزي" in r["text"] for r in library.search_articles("إبحار المركب القرمزي", limit=50))
+    assert client.get(f"/api/library/documents/{gone}").json()["legal_status"] == "repealed"
+
+    again = adoption.run("x", apply=True)
+    assert not again["applied"] and len(again["done_before"]) == 3
+
+
+def test_real_batch_is_what_the_owner_approved():
+    b = adoption.load("batch1")
+    assert sorted((a["law"], a["label"]) for a in b["articles"]) == sorted([
+        ("نظام الأسلحة والذخائر", "المادة (12)"), ("نظام الأسلحة والذخائر", "المادة (25)"), ("نظام البنك المركزي السعودي", "المادة (13)"),
+        ("نظام الجمارك الموحد ولائحته", "المادة (72)"), ("نظام الجمارك الموحد ولائحته", "المادة (102)"),
+        ("نظام رسوم الأراضي البيضاء", "المادة (1)"), ("نظام مقدمي خدمة حجاج الخارج", "المادة (17)")])
+    assert [r["law"] for r in b["replaced"]] == ["نظام العمل التطوعي"]
+    assert all(len(a["sources"]) >= 2 and a["effective_on"] <= b["approved_on"] and "مستنتج" in a["effective"] for a in b["articles"])
+    assert all(legal_registry.REPLACED_FROM[r["url"]] == r["replaced_on"] for r in b["replaced"])

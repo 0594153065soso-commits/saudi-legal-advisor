@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from .. import amended, analysis, library
+from .. import adoption, amended, analysis, library
 from ..config import settings
 from ..llm import external_ai_info
 from ..db import q, q1, rows
@@ -119,6 +119,7 @@ def get_document(doc_id: int, version_id: int | None = None, user=Depends(option
     if not staff:
         d["versions"] = [v for v in d["versions"] if v["review_status"] in ("approved", "superseded")]
     d["amended"] = amended.of_version(d["shown_version_id"])
+    d["adopted"] = adoption.of_version(d["shown_version_id"])
     return d
 
 
