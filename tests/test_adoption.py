@@ -26,7 +26,7 @@ def collect(title, url, items):
     with tx() as c:
         v = c.execute("SELECT id FROM document_versions WHERE document_id=?", (doc,)).fetchone()[0]
         c.execute("UPDATE document_versions SET review_status='approved' WHERE id=?", (v,))
-        c.execute("UPDATE documents SET current_version_id=?, is_enabled=1 WHERE id=?", (v, doc))
+        c.execute("UPDATE documents SET current_version_id=?, is_enabled=1, approval_mode='auto_official' WHERE id=?", (v, doc))  # كحال كل ما جُمع واعتُمد
     return doc
 
 
