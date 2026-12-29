@@ -6,7 +6,7 @@ from collections import Counter
 
 import pytest
 
-from app import analysis, arabic, article_guide, library, understand
+from app import arabic, article_guide, competence, library, understand
 from app.guide_situations import SITUATIONS
 from app.understand import Speller
 
@@ -68,9 +68,21 @@ def test_every_situation_line_is_well_formed():
     ("وين اشتكي مستحقات نهاية الخدمة", "تختص المحاكم العماليه"),
 ])
 def test_question_about_the_competent_body_wants_the_jurisdiction_article(text, sign):
-    wanted = article_guide.wanted(text)
-    best = max(wanted, key=wanted.get)
-    assert best[0] == "نظام المرافعات الشرعية" and best[1].startswith(sign)
+    law, phrase = competence.forum(text)
+    assert law == "نظام المرافعات الشرعية" and arabic.normalize(phrase).startswith(sign)
+
+
+@pytest.mark.parametrize("text, law", [
+    ("الجامعة طوت قيدي بقرار وين اتظلم", "نظام ديوان المظالم"), ("خلاف مع مورد اي محكمة تنظر فيه", "نظام المحاكم التجارية"), ("المستأجر كسر باب شقتي وين اشتكي", "نظام المرافعات الشرعية"),
+    ("مستوصف حقني غلط لمين اشتكي", "نظام مزاولة المهن الصحية"),
+])
+def test_forum_follows_the_subject(text, law):
+    assert competence.forum(text)[0] == law
+
+
+@pytest.mark.parametrize("text", ["وين اروح اتمشى بالدمام", "كم مدة الاستئناف", "البنك سحب مني رسوم وين اشتكي"])
+def test_no_forum_is_guessed(text):
+    assert competence.forum(text) is None
 
 
 # 5: دولة أخرى

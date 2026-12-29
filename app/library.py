@@ -8,7 +8,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import article_guide, arabic, legal_registry, meaning, understand
+from . import article_guide, arabic, competence, legal_registry, meaning, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -466,6 +466,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         for law in t.laws:
             laws[law] = max(laws.get(law, 0), t.weight)
     guided = article_guide.articles(query, _INDEX.texts) if topics is not None else {}
+    if topics is not None:
+        guided |= competence.articles(query, sorted(laws, key=lambda law: -laws[law]), _INDEX.texts)
     topics = topics or []
     ruling = laws.keys() | {law for law, _ in guided.values()}
     titles, named = title_match(query, {r["title"] for r in q("SELECT DISTINCT title FROM documents")})

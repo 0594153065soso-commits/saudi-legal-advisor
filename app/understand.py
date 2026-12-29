@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from typing import NamedTuple
 
-from . import arabic, article_guide, question_bank, saudi_lexicon as lexicon
+from . import arabic, article_guide, competence, question_bank, saudi_lexicon as lexicon
 
 ENOUGH = 0.55      # مجموع دلالة الكلمات على نظام حتى يُرجَّح: كلمة صريحة أو كلمتان متوسطتان
 NEAR_TOP = 0.65    # ما دون هذه النسبة من أقوى نظام يُهمل
@@ -367,7 +367,7 @@ def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_s
     outside = abroad or len(original) <= SHORT and (bool(_NOT_LEGAL.search(asked)) and by_words < SURE)
     other = other_subject(text) if len(original) <= SHORT else -1.0
     cue = bool(_LEGAL_CUE.search(asked)) or len(original) > SHORT
-    if not outside and article_guide.describes(text):
+    if not outside and (article_guide.describes(text) or competence.asks(text)):
         cue = True  # موقف معروف من دليل المواد: لا يُعد خارج الأنظمة لمجرد بعد كلماته عن المعجم
     else:
         outside = outside or other > OTHER_SUBJECT and by_words < SURE or other > UNSURE and by_words < ENOUGH and not cue

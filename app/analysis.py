@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from . import amended, arabic, article_guide, library, plain_speech
+from . import amended, arabic, article_guide, competence, library, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -41,7 +41,7 @@ def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, f
     """السؤال مصحح الإملاء، والأنظمة التي يدل عليها كلامه، وقرب المواد من معناه. None بدل القرب: السؤال خارج الأنظمة السعودية."""
     meant = library.understand_question(text)
     named = plain_speech.topics(meant.text) or plain_speech.topics(text)
-    if meant.outside or not (meant.legal or named or article_guide.wanted(meant.text)):
+    if meant.outside or not (meant.legal or named or article_guide.wanted(meant.text) or competence.asks(meant.text)):
         return meant.text, [], None
     topics = named + [
         plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight, tuple(sorted(meant.wide[law]))) for law, weight in meant.laws.items()]
