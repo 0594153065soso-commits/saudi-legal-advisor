@@ -6,6 +6,7 @@
   python scripts/collect.py record FILE --bundle-out DIR  تسجيل قائمة روابط رسمية (رابط في كل سطر) وملفات PDF داخل صفحاتها، دون إدخالها
   python scripts/collect.py import-bundle DIR          استيراد حزمة سُجلت على جهاز آخر (تحقق من بصمة كل ملف ثم المسار نفسه)
   python scripts/collect.py fill-amended [DIR ...]      النص القديم ونص التعديل للمواد المحجوبة في مكتبة حُمّلت قبل هذه الميزة
+  python scripts/collect.py adopt-amendments [--apply]  فحص المواد المعدلة التي وافق عليها المالك، ثم اعتمادها مع --apply بعد نسخة احتياطية
   python scripts/collect.py restore-originals DIR ...   إعادة حفظ الأصول التي لا تُفتح (مفتاح ضائع) من ملفات الحزمة بعد مطابقة بصمتها
   python scripts/collect.py report [--json F] [--md F] أرقام فعلية من قاعدة البيانات
 ما يُنزّل يُعتمد آلياً فقط إن اجتاز شروط AUTO_APPROVAL_POLICY=official_source (app/auto_approval.py)، ويوسم
@@ -17,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import run_local  # noqa: E402
-from app import amended, bundle, collector, db, library, seed  # noqa: E402
+from app import adoption, amended, bundle, collector, db, library, seed  # noqa: E402
 from app.config import settings  # noqa: E402
 
 SAVES_ORIGINALS = ("fetch", "import-bundle", "restore-originals")
@@ -77,6 +78,8 @@ def main(argv):
                                                  acquired_via="bundle"), ensure_ascii=False))
     elif cmd == "fill-amended":
         print(json.dumps(amended.fill([Path(a) for a in argv[2:]]), ensure_ascii=False))
+    elif cmd == "adopt-amendments":
+        print(json.dumps(adoption.run("batch1", apply="--apply" in argv), ensure_ascii=False, indent=1))
     elif cmd == "restore-originals":
         print(json.dumps(library.restore_originals([Path(a) for a in argv[2:]]), ensure_ascii=False))
     elif cmd == "report":
