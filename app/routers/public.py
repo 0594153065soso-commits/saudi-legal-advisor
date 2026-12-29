@@ -66,7 +66,7 @@ def search(q_: str = Query("", alias="q"), domain: str | None = None, doc_type: 
                                org_id=user.get("org_id") if user else None)
     old = [] if domain or doc_type or status else analysis.amended_near(text, user.get("org_id") if user else None)
     return {"results": [_slim(r) for r in res], "amended": old,
-            "message": None if res else "لم نعثر في المصادر المعتمدة المتاحة لدينا على نتائج مطابقة."}
+            "message": None if res else analysis.FOREIGN_MSG if analysis.about_other_country(text) else "لم نعثر في المصادر المعتمدة المتاحة لدينا على نتائج مطابقة."}
 
 
 def _slim(r: dict) -> dict:

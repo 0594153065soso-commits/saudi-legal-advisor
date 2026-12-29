@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from . import amended, arabic, article_guide, library, plain_speech
+from . import amended, arabic, article_guide, competence, library, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -12,6 +12,8 @@ from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKN
                         questions_for, role_label, role_options)
 from .llm import CONDITION_RX, _term_alts, attributions, clauses, get_provider
 
+FOREIGN_MSG = ("سؤالك عن دولة أخرى غير المملكة، والمكتبة تضم الأنظمة السعودية وحدها، فلا نجيب عنه منها. "
+               "إن كانت الواقعة في المملكة أو كان النزاع أمام جهة سعودية فاذكر ذلك وأعد السؤال.")
 INSUFFICIENT_MSG = "لم نعثر في المصادر المعتمدة المتاحة لدينا على سند كافٍ للإجابة."
 DISCLAIMER = ("النتيجة معلومات قانونية عامة مبنية على المصادر والوقائع المتاحة، وليست تمثيلاً قانونياً أو ضماناً "
               "لنتيجة قضائية. القضايا العاجلة أو ذات المهل أو الآثار الكبيرة يجب مراجعتها مع محامٍ مرخص أو الجهة المختصة.")
@@ -39,7 +41,7 @@ def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, f
     """السؤال مصحح الإملاء، والأنظمة التي يدل عليها كلامه، وقرب المواد من معناه. None بدل القرب: السؤال خارج الأنظمة السعودية."""
     meant = library.understand_question(text)
     named = plain_speech.topics(meant.text) or plain_speech.topics(text)
-    if meant.outside or not (meant.legal or named or article_guide.wanted(meant.text)):
+    if meant.outside or not (meant.legal or named or article_guide.wanted(meant.text) or competence.asks(meant.text)):
         return meant.text, [], None
     topics = named + [
         plain_speech.Topic(None, None, tuple(sorted(meant.terms[law])), (law,), weight, tuple(sorted(meant.wide[law]))) for law, weight in meant.laws.items()]
@@ -560,7 +562,8 @@ def run_analysis(case: dict, user: dict) -> dict:
                                           "راجع الرابط الرسمي قبل الاعتماد عليها في إجراء مهم.")
     warned = sorted({lt["approval_mode"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})
     if warned:
-        result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
+        result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". حالة نفاذ هذه النصوص غير محسومة، فلا نعدّها نافذة: "
+                                              + "، ".join(sorted({lt["document_title"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
                                     "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
     if prediction:
         result["prediction_notice"] = "لا نتنبأ بحكم المحكمة ولا نعطي نسب فوز؛ نعرض النصوص والعوامل التي قد تؤثر في الموقف فقط."
@@ -577,9 +580,13 @@ def _domain_name(code: str) -> str:
     return r["name_ar"] if r else code
 
 
+def about_other_country(text: str) -> bool:
+    return library.understand_question(text).foreign
+
+
 def _insufficient(case, domains, facts) -> dict:
     return {
-        "status": "insufficient_sources", "summary": INSUFFICIENT_MSG,
+        "status": "insufficient_sources", "summary": FOREIGN_MSG if about_other_country(case["description"]) else INSUFFICIENT_MSG,
         "assessment": {"code": "no_basis", "text": ASSESSMENTS["no_basis"]},
         "legal_texts": [], "judgments": [], "options": _options(domains) if domains else [],
         "next_steps": ["راجع الجهة المختصة أو محامياً مرخصاً للحصول على رأي في مشكلتك.",

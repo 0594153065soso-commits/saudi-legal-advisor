@@ -3,11 +3,12 @@ import difflib
 import hashlib
 import json
 import math
+import re
 import uuid
 from collections import Counter
 from datetime import datetime, timezone
 
-from . import article_guide, arabic, legal_registry, meaning, understand
+from . import article_guide, arabic, competence, legal_registry, meaning, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -20,7 +21,7 @@ DOC_TYPES = {
 
 LEGAL_STATUS = {
     "in_force": "نافذة", "amended": "معدلة", "repealed": "ملغاة", "draft": "مشروع (غير نافذ)",
-    "expired": "منتهية", "unverified": "الحالة تحتاج إلى تحقق",
+    "expired": "منتهية", "unverified": "حالة النفاذ غير محسومة",
 }
 
 REVIEW_STATUS = {"pending": "قيد المراجعة", "approved": "معتمدة", "rejected": "مرفوضة", "superseded": "إصدار سابق"}
@@ -411,6 +412,18 @@ LAW_BONUS = 0.3     # يرفع مواده وإن كُتبت بغير ألفاظ 
 RARE_IN_TITLES = 6  # كلمة لا ترد إلا في أسماء قليلة («التدخين») تدل على النظام وحدها، بخلاف «العمل» و«الخاصة»
 
 
+WIDE_WORD = 0.5     # لفظ من ألفاظ النظام كلها، حين يُعرف النظام من شبه السؤال بموقف لا من كلمة فيه
+FORMAL = 0.5        # مواد التعاريف والأهداف والنفاذ لا تتقدم على ما يقرر الحكم
+_FORMAL_RX = re.compile(r"^\W*(?:\d+\W+)?(?:لاغراض |في تطبيق |لغرض )?(?:.{0,40})?(?:يقصد ب(?:ال)?(?:الفاظ|عبار|كلم|مصطلح|مفرد|تعبير)|(?:يكون|تكون) لل?(?:الفاظ|كلم|عبار|مصطلح)|تدل (?:ال)?(?:الفاظ|كلم|عبار|مصطلح))"
+                        r"|^\W*(?:\d+\W+)?(?:يهدف (?:هذا )?(?:ال)?(?:نظام|لايحه)|تهدف (?:هذه )?(?:ال)?(?:لايحه|احكام)|يعمل بهذ|يعمل بال(?:نظام|لايحه)|ينشر هذا|(?:يصدر|تصدر|يضع|يعد) \S+(?: \S+){0,6} (?:ال)?(?:لايحه|لوايح))")
+_ASKS_MEANING_RX = re.compile(r"تعريف|معني|(?:ال)?مقصود|يقصد|يعني|(?:وش|ايش|ما|شنو) (?:هو|هي) (?!(?:ال)?(?:حقوق|عقوب|شروط|غرام|مده|مهله|اجراء|رسوم))|يعتبر .{0,20}(?:ولا|او) ")
+
+
+def _formal(norm_text: str) -> bool:
+    """مادة تعاريف أو أهداف أو نفاذ. «يقصد بجريمة التحرش…» ليست منها: تعرّف فعلاً لا ألفاظ النظام."""
+    return bool(_FORMAL_RX.search(norm_text[:160]))
+
+
 def current_articles() -> list[tuple[int, str, str]]:
     return [(r["id"], r["title"], r["text"]) for r in q("SELECT a.id, d.title, a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id")]
 
@@ -453,6 +466,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         for law in t.laws:
             laws[law] = max(laws.get(law, 0), t.weight)
     guided = article_guide.articles(query, _INDEX.texts) if topics is not None else {}
+    if topics is not None:
+        guided |= competence.articles(query, sorted(laws, key=lambda law: -laws[law]), _INDEX.texts)
     topics = topics or []
     ruling = laws.keys() | {law for law, _ in guided.values()}
     titles, named = title_match(query, {r["title"] for r in q("SELECT DISTINCT title FROM documents")})
@@ -505,10 +520,13 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     own = {w: OWN_WORD for w in arabic.tokens(query) if w not in arabic.QUERY_FILLER}
     inside: dict[int, float] = {}
     for law in laws:
-        for aid, s in _INDEX.within(law, own | {arabic.light_stem(arabic.normalize(w)): 1.0 for t in topics if law in t.laws for w in t.terms}).items():
+        spoken = {arabic.light_stem(arabic.normalize(w)): 1.0 for t in topics if law in t.laws for w in t.terms}
+        general = {} if spoken else {arabic.light_stem(arabic.normalize(w)): WIDE_WORD for t in topics if law in t.laws for w in t.wide}
+        for aid, s in _INDEX.within(law, general | own | spoken).items():
             if aid in eligible:
                 inside[aid] = s
     max_bm = max(bm.values(), default=0) or 1.0
+    meaning_asked = bool(_ASKS_MEANING_RX.search(arabic.normalize(query)))
     scored = []
     for aid in set(bm) | set(sem) | set(closeness) | set(inside) | {a for a in guided if a in eligible} | exact:
         s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0) + MEANING_WEIGHT * closeness.get(aid, 0)
@@ -531,6 +549,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
             s += GUIDE_WEIGHT * guided[aid][1]
         if r["article_no"] == 0 and r["label"] == "الديباجة":
             s *= 0.5
+        elif not meaning_asked and aid not in guided and aid not in exact and _formal(arabic.normalize(r["text"][:200])):
+            s *= FORMAL
         scored.append((s, aid))
     scored.sort(reverse=True)
     out = []
@@ -562,6 +582,8 @@ def _match_reasons(r: dict, toks: list[str], is_exact: bool, ref: dict | None, b
         reasons.append("من مجال المسألة")
     if r.get("legal_status") == "in_force":
         reasons.append("حالتها نافذة بتحقق مسجل")
+    elif r.get("legal_status") == "unverified":
+        reasons.append("حالة نفاذها غير محسومة: تحقق منها في المصدر الرسمي قبل الاستناد إليها")
     return reasons or ["أقرب نتيجة متاحة"]
 
 

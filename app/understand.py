@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from typing import NamedTuple
 
-from . import arabic, article_guide, question_bank, saudi_lexicon as lexicon
+from . import arabic, article_guide, competence, question_bank, saudi_lexicon as lexicon
 
 ENOUGH = 0.55      # مجموع دلالة الكلمات على نظام حتى يُرجَّح: كلمة صريحة أو كلمتان متوسطتان
 NEAR_TOP = 0.65    # ما دون هذه النسبة من أقوى نظام يُهمل
@@ -33,6 +33,7 @@ class Understanding(NamedTuple):
     legal: bool                    # في السؤال لفظ نظامي أو دلالة على نظام
     outside: bool                  # سؤال عن نظام دولة أخرى أو عن غير الأنظمة، فلا سند له في المكتبة
     closeness: dict[int, float]    # قرب المواد من معنى السؤال (نموذج المعنى إن وُجد)
+    foreign: bool = False          # والسبب أنه عن دولة أخرى
 
 
 # ---------------------------------------------------------------- رد الكلمة إلى أصلها
@@ -78,25 +79,29 @@ for _e in [e for es in lexicon.WORDS.values() for e in es] + [e for _, e in lexi
     for _law, _ in _e.laws:
         _LAW_TERMS[_law].update(_e.terms)
 _PHRASES = sorted(((tuple(_bare(w) for w in p.split()), e) for p, e in lexicon.PHRASES), key=lambda x: -len(x[0]))
-_COUNTRIES = "مصر|كويت|امارات|دبي|ابوظبي|بحرين|قطر|عمان|سلطنه عمان|اردن|لبنان|سوريا|عراق|يمن|سودان|مغرب|تونس|جزاير|ليبيا|تركيا|امريكا|بريطانيا|لندن|فرنسا|المانيا|كندا|هند|باكستان|اسبانيا|ايطاليا|استراليا|صين|يابان|ماليزيا|اوروبا"
+_COUNTRIES = "مصر|القاهره|كويت|امارات|دبي|ابوظبي|بحرين|قطر|عمان|سلطنه عمان|اردن|لبنان|سوريا|عراق|يمن|سودان|مغرب|تونس|جزاير|ليبيا|تركيا|امريكا|بريطانيا|لندن|فرنسا|المانيا|كندا|هند|باكستان|اسبانيا|ايطاليا|استراليا|صين|يابان|ماليزيا|اوروبا|فلسطين|ايران|السويد|سويد|هولندا|بلجيكا|سويسرا|النمسا|نمسا|اليونان|يونان|روسيا|اندونيسيا|فلبين|بنغلاديش|سيريلانكا|اثيوبيا|برازيل|كوريا|سنغافوره|نيوزيلندا|ايرلندا|نرويج|دنمارك|الشارقه|شارقه|عجمان|دوحه|منامه|مسقط|بيروت|دمشق|بغداد|صنعاء|خرطوم|رباط|دار البيضاء|انقره|اسطنبول|باريس|برلين|نيويورك|كاليفورنيا|تورونتو|سيدني|مدريد|روما|طوكيو|بكين|كوالالمبور|الاسكندريه|اسكندريه"
 _PLAIN = lexicon.FILLER | set(_COUNTRIES.split("|")) | arabic.STOPWORDS | arabic.QUERY_FILLER
 _OFFICIAL = {w for es in lexicon.WORDS.values() for e in es for w in e.terms}
 _LEXICON_VOCAB = lexicon.COMMON | {w for said, _, _ in article_guide.ENTRIES for s in said for w in s} | {w for _, said in question_bank.examples() for w in arabic.normalize(said).split()} | _OFFICIAL | set(lexicon.WORDS) | {w for p, _ in lexicon.PHRASES for w in p.split()} | set(arabic.SYNONYMS)
 
 
 def _known(word: str, library: Counter) -> bool:
-    return len(word) < 3 or word in _PLAIN or word in _LEXICON_VOCAB or library[word] >= KNOWN_WORD or word.isdigit()
+    return len(word) < 3 or word in _PLAIN or word in lexicon.PROTECTED or word in _LEXICON_VOCAB or library[word] >= KNOWN_WORD or word.isdigit()
 
 
 def _recognised(word: str, library: Counter) -> bool:
     """الكلمة صحيحة كما كُتبت، أو تصريف قريب لكلمة معروفة."""
     if _known(word, library):
         return True
-    return any(core in _LEXICON_VOCAB or core in _PLAIN or library[core] >= COMMON_WORD for p, core, s in forms(word) if len(core) >= 4 or len(p) <= 1)
+    # الألف تسقط من أول الفعل في المضارع: «نحتاج» من «احتاج»، و«يستاجر» من «استاجر»
+    if any(p[-1:] in _VERBAL and len(core) >= 4 and ("ا" + core in lexicon.PROTECTED or "ا" + core in _LEXICON_VOCAB or "ا" + core in _PLAIN or library["ا" + core] >= KNOWN_WORD) for p, core, s in forms(word)):
+        return True
+    return any(core in _LEXICON_VOCAB or core in _PLAIN or core in lexicon.PROTECTED and p != "م" or library[core] >= COMMON_WORD for p, core, s in forms(word) if len(core) >= 4 or len(p) <= 1)
 
 
 # ---------------------------------------------------------------- الإملاء
 _CONFUSED = {frozenset(p) for p in ("ضظ", "ذز", "ذد", "ثس", "ثت", "سص", "تط", "قغ", "قج", "كق", "هي", "حه", "اع", "جي", "زظ", "صز", "كج")}
+_VERBAL = ("ي", "ت", "ن")  # حروف المضارع
 _TRIPLED = re.compile(r"(.)\1{2,}")
 
 
@@ -134,7 +139,10 @@ class Speller:
                 self._near[d].append(w)
 
     def fix(self, word: str) -> str:
-        return re.sub("هه$", "ه", self._nearest(_TRIPLED.sub(r"\1", word)))
+        word = _TRIPLED.sub(r"\1", word)
+        if word.endswith("هه") and not _known(word, self.library):  # «ضريبهه»، بخلاف «وجهه»
+            word = word[:-1]
+        return word if _recognised(word, self.library) else re.sub("هه$", "ه", self._nearest(word))
 
     def _nearest(self, word: str) -> str:
         if _recognised(word, self.library):
@@ -147,6 +155,9 @@ class Speller:
             if len(p) + len(s) > 4:
                 break
             for cand in {c for d in _deletes(core) for c in self._near.get(d, ())}:
+                # «اروح» لا تصير «ايروح»، ولا «نحتاج» «ناحتاج»: لا يجتمع حرفا مضارعة، ولا تثبت الألف بعد حرف المضارعة
+                if p[-1:] in (*_VERBAL, "ا") and p[-2:] != "ال" and p != "با" and cand[0] in (*_VERBAL, "ا", "م") and cand[0] != core[0]:
+                    continue
                 cost = _cost(core, cand)
                 if cost > 1.0 or (min(len(core), len(cand)) < 4 and cost > 0.6):
                     continue
@@ -232,15 +243,37 @@ def _meaning_weight(sim: float) -> float:
 
 # ---------------------------------------------------------------- ما لا سند له في المكتبة
 _NATIONAL = ("مصري|كويتي|اماراتي|بحريني|قطري|عماني|اردني|لبناني|سوري|عراقي|يمني|سوداني|مغربي|تونسي|جزايري|ليبي|تركي|امريكي|بريطاني|انجليزي|فرنسي|الماني|كندي|هندي|"
-             "باكستاني|اسباني|ايطالي|استرالي|صيني|ياباني|ماليزي|اوروبي")
+             "باكستاني|اسباني|ايطالي|استرالي|صيني|ياباني|ماليزي|اوروبي|فلسطيني|ايراني|سويدي|هولندي|بلجيكي|سويسري|نمساوي|يوناني|روسي|اندونيسي|فلبيني|بنغلاديشي|سيريلانكي|اثيوبي|برازيلي|كوري|سنغافوري|نيوزيلندي|ايرلندي|نرويجي|دنماركي")
+_RULES = "قانون|قوانين|نظام|انظمه|دستور|تشريع|تشريعات|محاكم|محكمه|ضريبه|ضرايب|عقوبه|عقوبات|اقامه|جنسيه|جواز|تاشيره|فيزا|لجوء|هجره"
+_AT = r"(?:و|ف)?(?:في |فى |ب|داخل |ل|من )(?:دوله |مدينه )?(?:ال)?"
+_OPEN = r"(?<!\w)(?:و|ف|ب|ل|ك|بال|وال|فال|كال|لل|ال)?"
+# «عقوبة تشغيل مصري بدون إقامة»: الجنسية هنا صفة شخص لا صفة قانون
+_PERSON = "(?:ال|ل|ب)?(?:عامل|عمال|تشغيل|زوج|زواج|رجل|واحد|وافد|مقيم|شغال|خادم|سايق|سواق|موظف|ام |امه|اب |ابوه|ابو|ولد|بنت|اجنبي|شخص|مره|مراه|حرمه|كفيل)"
 _FOREIGN = re.compile(
-    rf"(?<!\w)(?:ال)?(?:قانون|قوانين|نظام|انظمه|دستور|تشريع|محاكم|محكمه|ضريبه|ضرايب|عقوبه|اقامه|جنسيه)(?: \S+){{0,3}} (?:ال)?(?:{_NATIONAL})ه?(?!\w)"
-    rf"|(?<!\w)(?:كيف|كم|وش|هل|ما)(?: \S+){{0,6}} (?:في |ب)(?:ال)?(?:{_COUNTRIES})(?!\w)(?: \S+){{0,3}}$"
-    rf"|(?<!\w)(?:قانون|قوانين|نظام|انظمه|عقوبه|ضريبه|شروط|اجراءات|رخصه|اقامه|محكمه)(?: \S+){{0,3}} (?:في |ب)(?:ال)?(?:{_COUNTRIES})(?!\w)")
-_HERE = re.compile(r"وانا (?:في|ب)|سعودي|المملكه|الرياض|جده|الدمام|مكه|المدينه المنوره")
+    # «القانون الأردني»، «بالقانون المصري»، «حسب نظام العمل الكويتي»
+    rf"{_OPEN}(?:{_RULES})(?: (?!{_PERSON})\S+){{0,3}} (?:ال)?(?:{_NATIONAL})ه?(?!\w)"
+    # «قانون مصر»، «شروط الإقامة في كندا»
+    rf"|{_OPEN}(?:{_RULES}|شروط|اجراءات|رخصه|حقوق|حقوقي|حقي)(?: \S+){{0,3}} (?:{_AT})?(?:ال)?(?:{_COUNTRIES})(?!\w)")
+# الواقعة نفسها في بلد آخر: «طردوني من شغلي في دبي»، «مستأجر في لندن»
+_ABROAD = re.compile(
+    rf"(?<!\w)(?:في |ب)(?:دوله |مدينه )?(?:ال)?(?:{_COUNTRIES})(?!\w)")
+# ما يحكمه النظام السعودي وإن ذُكر فيه بلد آخر: صلة بالمملكة، أو سعودي في الخارج، أو شيء جاء من الخارج إلى هنا
+_HERE = re.compile(r"وانا (?:في|ب)|سعودي|المملكه|الرياض|جده|الدمام|مكه|المدينه المنوره|القصيم|تبوك|ابها|الخبر|الطايف|حايل|جازان|نجران"
+                   r"|(?<!\w)(?:هنا|عندنا|استورد\w*|استيراد|شحن\w*|جمارك|جمرك|حكم اجنبي|توثيق|تصديق|معادله|ابتعاث|مبتعث\w*|انتداب|انتدبوني|اوثق\w*|اصدق\w*|سياره من|طلبت من|شريت من|اشتريت من)(?!\w)")
+# قريب السائل في الخارج والسائل هنا: «زوجي يدرس في أمريكا وما يصرف علي»
+_KIN = re.compile(r"(?<!\w)(?:و)?(?:زوجي|زوجتي|طليقي|طليقتي|ابوي|والدي|امي|والدتي|ولدي|بنتي|اخوي|اختي|عيالي|اولادي|شريكي|خطيبي)(?!\w)")
+
+
+def foreign(asked: str) -> bool:
+    """السؤال عن قانون دولة أخرى أو واقعة فيها، ولا صلة مذكورة له بالمملكة. المكتبة أنظمة سعودية فلا يُجاب منها."""
+    if _HERE.search(asked):
+        return False
+    return bool(_FOREIGN.search(asked)) or bool(_ABROAD.search(asked)) and not _KIN.search(asked)
+
+
 _NOT_LEGAL = re.compile(
     r"(?<!\w)(?:كم سعر|سعر (?:ال)?\S+ اليوم|(?:وش|ايش|ما|من|مين) (?:هو |هي )?(?:افضل|احسن)|افضل|احسن|وصفه|طريقه (?:عمل|طبخ)|(?:اكتب|اكتبي|الف) (?:لي )?(?:قصيده|قصه|شعر|نكته|رساله حب)|قصيده|نكته|اتعلم|مباراه|الطقس|درجه الحراره|"
-    r"ترجم|معني اسم|مسلسل|فيلم|برج|توقعات|تفسير حلم|حلمت|رجيم|تمارين|لعبه|عاصمه|انصحني (?:ب|في))(?!\w)")
+    r"ترجم|معني اسم|مسلسل|فيلم|برج|توقعات|تفسير حلم|حلمت|رجيم|تمارين|لعبه جديده|العاب|عاصمه|رقم (?:ال)?(?:جوال|هاتف|تلفون)|افرمت|فرمته|(?:حكم|كيفيه|قضاء) (?:\S+ ){0,2}(?:ال)?(?:صلاه|صلاتين|صيام|وضوء)|انصحني (?:ب|في))(?!\w)")
 SHORT = 15
 _LEGAL_CUE = re.compile(r"(?<!\w)(?:و|ف|ب|ل)?(?:ال)?(?:حقي|حقوق|حقه|يحق|نظام|نظامي|قانون|لايحه|لوايح|ماده|عقوب|غرام|جزاء|محكم|قضي|دعو|شكو|اشتك|بلاغ|ابلغ|عقد|عقود|ترخيص|رخص|تصريح|ممنوع|يجوز|مسموح|يمنع|تعويض|مخالف|"
                         r"التزام|يلزم|ملزم|ملزوم|مسوول|حكم|شروط|اشتراط|مده|مهله|رسوم|رسم|تسجيل|قيد|اعتراض|تظلم|ملكي|اثبات|وثيق|مستند|اختصاص|حمايه|استحق|التزامات|واجب|تعريف|صلاحي|لجن|هيي|وزار|جهه|مجلس|ضوابط|قواعد|تنظيم)\w*")
@@ -268,6 +301,11 @@ def _phrase_hits(words: list[str]) -> tuple[list[lexicon.Entry], set[int]]:
     return found, used
 
 
+# كلمات تصف أين وقع الأمر أو مع من، ولا تدل وحدها على موضوع السؤال
+_SETTING = {arabic.normalize(w) for w in "شركة شركتي مؤسسة موظف مدير شغل دوام عمل سيارة سيارتي بنك متجر محل مستشفى مستوصف عيادة شقة بيت عمارة مدرسة جامعة بلدية تطبيق موقع جوال واتساب رسالة رسايل سناب بقالة مطعم فندق كفيل راتب".split()}
+GUIDED = 0.9  # قوة النظام الذي يحكم موقفاً معروفاً
+
+
 def _model_weight(evidence: float) -> float:
     """دلالة نموذج المعنى (app/meaning.py) بعد ردها إلى ميزان القاموس."""
     return min(0.85, max(0.0, (evidence - MODEL_FROM) * MODEL_SLOPE))
@@ -279,17 +317,27 @@ def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_s
     text = " ".join(fixed)
     words = text.split()
     entries, used = _phrase_hits(words)
+    setting: set[int] = set()  # ما جاء من كلمة تصف المكان أو الطرف وحده
     for i, w in enumerate(words):
         if i in used or (w in _PLAIN and w not in _WORDS):
             continue
-        if hit := next((_WORDS[core] for _, core, _ in forms(w) if core in _WORDS), None):
-            entries.extend({id(e): e for e in hit}.values())
+        if hit := next(((core, _WORDS[core]) for _, core, _ in forms(w) if core in _WORDS), None):
+            entries.extend({id(e): e for e in hit[1]}.values())
+            if hit[0] in _SETTING:
+                setting.update(id(e) for e in hit[1])
     missing: dict[str, float] = {}
     terms: dict[str, set[str]] = defaultdict(set)  # ألفاظ ما ذكره السؤال نفسه: بها تُرتب المواد
     wide: dict[str, set[str]] = defaultdict(set)   # ألفاظ النظام كلها: لقبول المادة لا لترتيبها
     said = Counter(id(e) for e in entries)
+    guided = article_guide.governing(text)
+    # «الشركة ضيعت شحنتي»: الشركة طرف في الواقعة، والشحنة موضوعها. كلمة المكان لا تسبق كلمة الموضوع
+    subject = bool(guided) or any(weight >= 0.5 for e in entries if id(e) not in setting for _, weight in e.laws)
     for entry in {id(e): e for e in entries}.values():
         for law, weight in entry.laws:
+            if subject and id(entry) in setting and said[id(entry)] == 1:
+                weight *= 0.5
+            if guided and law not in guided:
+                weight *= 0.8  # الموقف الموصوف أصرح من الكلمة المفردة
             missing[law] = missing.get(law, 1.0) * (1 - weight * 0.97)
             if said[id(entry)] > 1:  # كلمة ثانية من الموضوع نفسه تؤكده: «أسعار» و«عروض»
                 missing[law] *= 1 - weight / 2
@@ -298,6 +346,9 @@ def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_s
         if weight := _meaning_weight(sim):
             missing[law] = missing.get(law, 1.0) * (1 - weight)
             wide[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
+    for law, weight in guided.items():
+        missing[law] = missing.get(law, 1.0) * (1 - GUIDED * weight)
+        wide[law].update(_LAW_TERMS.get(law, ()), arabic.tokens(law))
     by_words = 1 - min(missing.values(), default=1.0)
     by_model, closeness = meaning(text)
     for law, evidence in by_model.items():
@@ -312,12 +363,13 @@ def read(question: str, speller: Speller, meaning=lambda text: ({}, {}), other_s
     laws = {law: round(scores[law], 3) for law in strong if scores[law] >= limit}
     # يخص الأسئلة القصيرة: وصف قضية طويل قد يذكر بلداً أو كلمة «أفضل» عرضاً
     asked = " ".join(original)
-    outside = len(original) <= SHORT and (bool(_FOREIGN.search(asked)) and not _HERE.search(asked) or bool(_NOT_LEGAL.search(asked)) and by_words < SURE)
+    abroad = len(original) <= SHORT and foreign(asked)
+    outside = abroad or len(original) <= SHORT and (bool(_NOT_LEGAL.search(asked)) and by_words < SURE)
     other = other_subject(text) if len(original) <= SHORT else -1.0
     cue = bool(_LEGAL_CUE.search(asked)) or len(original) > SHORT
-    if not outside and article_guide.describes(text):
+    if not outside and (article_guide.describes(text) or competence.asks(text)):
         cue = True  # موقف معروف من دليل المواد: لا يُعد خارج الأنظمة لمجرد بعد كلماته عن المعجم
     else:
         outside = outside or other > OTHER_SUBJECT and by_words < SURE or other > UNSURE and by_words < ENOUGH and not cue
     return Understanding(text, {} if outside else laws, {law: terms[law] for law in laws}, {law: wide[law] for law in laws}, {a: b for a, b in zip(original, fixed) if a != b},
-                         bool(laws) or cue, outside, closeness)
+                         bool(laws) or cue, outside, closeness, abroad)
