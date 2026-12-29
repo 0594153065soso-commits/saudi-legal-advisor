@@ -12,6 +12,8 @@ from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKN
                         questions_for, role_label, role_options)
 from .llm import CONDITION_RX, _term_alts, attributions, clauses, get_provider
 
+FOREIGN_MSG = ("سؤالك عن دولة أخرى غير المملكة، والمكتبة تضم الأنظمة السعودية وحدها، فلا نجيب عنه منها. "
+               "إن كانت الواقعة في المملكة أو كان النزاع أمام جهة سعودية فاذكر ذلك وأعد السؤال.")
 INSUFFICIENT_MSG = "لم نعثر في المصادر المعتمدة المتاحة لدينا على سند كافٍ للإجابة."
 DISCLAIMER = ("النتيجة معلومات قانونية عامة مبنية على المصادر والوقائع المتاحة، وليست تمثيلاً قانونياً أو ضماناً "
               "لنتيجة قضائية. القضايا العاجلة أو ذات المهل أو الآثار الكبيرة يجب مراجعتها مع محامٍ مرخص أو الجهة المختصة.")
@@ -560,7 +562,8 @@ def run_analysis(case: dict, user: dict) -> dict:
                                           "راجع الرابط الرسمي قبل الاعتماد عليها في إجراء مهم.")
     warned = sorted({lt["approval_mode"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})
     if warned:
-        result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
+        result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". حالة نفاذ هذه النصوص غير محسومة، فلا نعدّها نافذة: "
+                                              + "، ".join(sorted({lt["document_title"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
                                     "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
     if prediction:
         result["prediction_notice"] = "لا نتنبأ بحكم المحكمة ولا نعطي نسب فوز؛ نعرض النصوص والعوامل التي قد تؤثر في الموقف فقط."
@@ -577,9 +580,13 @@ def _domain_name(code: str) -> str:
     return r["name_ar"] if r else code
 
 
+def about_other_country(text: str) -> bool:
+    return library.understand_question(text).foreign
+
+
 def _insufficient(case, domains, facts) -> dict:
     return {
-        "status": "insufficient_sources", "summary": INSUFFICIENT_MSG,
+        "status": "insufficient_sources", "summary": FOREIGN_MSG if about_other_country(case["description"]) else INSUFFICIENT_MSG,
         "assessment": {"code": "no_basis", "text": ASSESSMENTS["no_basis"]},
         "legal_texts": [], "judgments": [], "options": _options(domains) if domains else [],
         "next_steps": ["راجع الجهة المختصة أو محامياً مرخصاً للحصول على رأي في مشكلتك.",

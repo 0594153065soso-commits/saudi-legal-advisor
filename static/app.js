@@ -75,6 +75,8 @@ const STATUS_WARNINGS = {
   auto_consolidated: "نسخة نشرتها الجهة المختصة في موقعها — لم نتحقق من تعديلات بعد تاريخها ولا من حالتها الحالية، ولم يراجعها محامٍ",
 };
 const approvalBadge = (mode) => (STATUS_WARNINGS[mode] ? h("span", { class: "badge warn" }, STATUS_WARNINGS[mode]) : autoBadge(mode));
+// وثيقة لم تُحسم حالة نفاذها: تبقى في المكتبة ولا تُعرض على أنها نافذة
+const statusNotice = (code, isDemo) => (code === "unverified" && !isDemo ? h("p", { class: "notice warn small" }, h("strong", {}, "حالة النفاذ غير محسومة: "), "هذا نص منشور رسمياً لم نتحقق من أنه الساري الآن، فلا تستند إليه على أنه نافذ قبل الرجوع إلى المصدر الرسمي.") : null);
 const demoBadge = (isDemo) => (isDemo ? h("span", { class: "badge warn", title: "نص مصاغ للتجربة وليس نصاً رسمياً" }, "بيانات تجريبية") : null);
 
 function logout(redirect = true) {
@@ -445,6 +447,7 @@ function analysisView(res, opts = {}) {
       S("ز", "النصوص النظامية", res.legal_texts.map((lt) => h("div", { class: "cite" },
         h("div", { class: "row" }, h("strong", {}, lt.document_title, " — ", lt.article_label), statusBadge(lt.legal_status, lt.legal_status_ar), demoBadge(lt.is_demo), approvalBadge(lt.approval_mode),
           h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no)),
+        statusNotice(lt.legal_status, lt.is_demo),
         h("p", { class: "small" }, h("strong", {}, "النص يقول:")),
         h("blockquote", {}, "«", lt.quote, "»"),
         h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")"),
@@ -580,6 +583,7 @@ async function pageSearch() {
       const r = await api("/library/search?" + qs);
       out.replaceChildren(r.results.length ? h("div", {}, r.results.map((x) => h("div", { class: "cite" },
         h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo), approvalBadge(x.approval_mode)),
+        statusNotice(x.legal_status, x.is_demo),
         h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text),
         x.match_reasons && x.match_reasons.length ? h("p", { class: "small muted" }, "سبب الظهور: ", x.match_reasons.join(" · ")) : null))) : h("div", { class: "notice warn" }, r.message),
         r.amended && r.amended.length ? h("section", {}, h("h2", {}, "مواد معدلة قد تخص سؤالك"), r.amended.map((m) => h("div", { class: "cite" }, h("a", { href: `#/doc/${m.document_id}?article=${m.article_id}` }, m.title, " — ", m.label), amendedBox(m, m.official_url)))) : null,
@@ -602,7 +606,7 @@ async function pageDoc(id, params) {
     const prev = d.versions.filter((v) => v.id !== d.shown_version_id);
     render(
       h("p", { class: "muted small" }, h("a", { href: "#/library" }, "المكتبة"), " / ", d.title),
-      h("h1", {}, d.title), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, STATUS_WARNINGS[d.approval_mode] ? h("div", { class: "notice warn" }, STATUS_WARNINGS[d.approval_mode]) : null,
+      h("h1", {}, d.title), statusNotice(d.legal_status, d.is_demo), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, STATUS_WARNINGS[d.approval_mode] ? h("div", { class: "notice warn" }, STATUS_WARNINGS[d.approval_mode]) : null,
       hidden.length ? h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), `عُدلت ${hidden.length} من مواد هذه الوثيقة ولم يُدمج تعديلها آلياً، فلا تعتمد عليها الإجابات. يُعرض نصها القديم وبجانبه التعديل حيث توفرا: ${hidden.map((a) => a.label.replace("المادة ", "")).join("، ")}. راجعها في الرابط الرسمي.`) : null,
       h("div", { class: "card" }, h("dl", { class: "kv" },
         h("dt", {}, "النوع"), h("dd", {}, d.doc_type_ar), h("dt", {}, "الجهة المصدرة"), h("dd", {}, d.issuer), h("dt", {}, "الرقم"), h("dd", {}, d.doc_number || "—"),
