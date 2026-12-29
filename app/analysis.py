@@ -23,6 +23,7 @@ ASSESSMENTS = {
     "conditional": "الموقف محتمل ويتوقف على إثبات محدد.",
     "risks": "توجد نقاط ضعف أو مخاطر قانونية.",
     "insufficient_info": "المعلومات غير كافية لتقييم الموقف.",
+    "unsettled_law": "وجدنا نصوصاً ذات صلة، لكنها كلها من وثائق لم تُحسم حالة نفاذها، فلا تكفي وحدها لإثبات حكم نافذ. تأكد من النسخة الحالية من الجهة الرسمية.",
     "no_basis": "لا يظهر سند كافٍ في المكتبة المعتمدة.",
     "role_unknown": "لم تحدد صفتك في النزاع، لذلك لا نقيّم موقفك. نعرض حقوق كل طرف والتزاماته كما وردت في النصوص.",
 }
@@ -302,6 +303,7 @@ def quote_is_whole_ruling(quote: str, article_text: str) -> bool:
 
 
 SUPPORT_AR = "منقول حرفياً من حكم كامل في النص بطرفه وشروطه — تحقق آلي وليس رأياً قانونياً معتمداً"
+UNSETTLED_AR = "، لكن وثيقته غير محسومة النفاذ، فلا يثبت وحده حكماً نافذاً"
 
 
 def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: str | None) -> list[dict]:
@@ -335,8 +337,8 @@ def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: st
                 continue
             good.append(v)
         if good:
-            out.append({"text": text, "party": party, "kind": kind, "citations": good,
-                        "support": "supported", "support_ar": SUPPORT_AR})
+            out.append({"text": text, "party": party, "kind": kind, "citations": good, "support": "supported",
+                        "support_ar": SUPPORT_AR + (UNSETTLED_AR if only_unsettled(good) else "")})
     return out
 
 
@@ -565,6 +567,9 @@ def run_analysis(case: dict, user: dict) -> dict:
         result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". حالة نفاذ هذه النصوص غير محسومة، فلا نعدّها نافذة: "
                                               + "، ".join(sorted({lt["document_title"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
                                     "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
+    if only_unsettled(legal_texts):
+        result["sole_unsettled_basis"] = True
+        result["summary"] += " كل النصوص التي وجدناها من وثائق غير محسومة النفاذ، فلا نثبت بها وحدها حكماً نافذاً."
     if prediction:
         result["prediction_notice"] = "لا نتنبأ بحكم المحكمة ولا نعطي نسب فوز؛ نعرض النصوص والعوامل التي قد تؤثر في الموقف فقط."
     if injection:
@@ -608,7 +613,19 @@ def _summary(case, domains, facts, prediction) -> str:
     return s
 
 
+def is_unsettled(cit: dict) -> bool:
+    """وثيقة لم تُحسم حالة نفاذها: تُعرض مع تنبيه، ولا تكون وحدها سنداً لحكم نظامي نافذ. البيانات التجريبية لها تنبيهها."""
+    return cit.get("approval_mode") in WARNED_KINDS or (cit.get("legal_status") == "unverified" and not cit.get("is_demo"))
+
+
+def only_unsettled(citations: list[dict]) -> bool:
+    return bool(citations) and all(is_unsettled(c) for c in citations)
+
+
 def _assess(facts, positions, answers) -> str:
+    rights = positions["user_rights"]
+    if rights and only_unsettled([c for r in rights for c in r["citations"]]):
+        return "unsettled_law"
     neg_proof = any(a["question_key"] in ("contract", "proof", "payment") and _is_negative(a["answer"]) for a in answers)
     if len(facts["missing"]) >= 3 and not positions["user_rights"]:
         return "insufficient_info"
@@ -624,11 +641,16 @@ def _assess(facts, positions, answers) -> str:
 
 
 def _strengths_weaknesses(positions, facts, answers):
-    strengths = [{"text": "قد يكون لك حق وفق النص: " + r["text"][:180], "basis": "نص نظامي", "citations": r["citations"]} for r in positions["user_rights"][:3]]
+    def point(claim: dict, settled: str, unsettled: str) -> dict:
+        weak = only_unsettled(claim["citations"])
+        return {"text": (unsettled if weak else settled) + claim["text"][:180],
+                "basis": "نص غير محسوم النفاذ" if weak else "نص نظامي", "citations": claim["citations"]}
+
+    strengths = [point(r, "قد يكون لك حق وفق النص: ", "يذكر نص غير محسوم النفاذ حقاً لك، ولا يكفي وحده لإثباته: ") for r in positions["user_rights"][:3]]
     for a in answers:
         if a["question_key"] in ("contract", "proof", "payment", "notice") and not NEGATIVE_RX.search(a["answer"]) and not UNKNOWN_RX.search(a["answer"]):
             strengths.append({"text": f"تتوفر لديك معلومة داعمة: {a['question']} — {a['answer']}", "basis": "واقعة ذكرتها", "citations": []})
-    weaknesses = [{"text": "التزام قد يُحتج به عليك: " + o["text"][:180], "basis": "نص نظامي", "citations": o["citations"]} for o in positions["user_obligations"][:3]]
+    weaknesses = [point(o, "التزام قد يُحتج به عليك: ", "يذكر نص غير محسوم النفاذ التزاماً عليك، ولا يكفي وحده لإثباته: ") for o in positions["user_obligations"][:3]]
     for a in answers:
         if a["question_key"] in ("contract", "proof", "payment") and _is_negative(a["answer"]):
             weaknesses.append({"text": f"نقص في الإثبات: {a['question']} — {a['answer']}", "basis": "واقعة ذكرتها", "citations": []})
