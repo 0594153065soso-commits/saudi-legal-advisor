@@ -9,7 +9,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import arabic, boe, library, newer
+from . import arabic, boe, legal_registry, library, newer
 from .config import settings
 from .db import get_conn, q, q1, tx, whole
 
@@ -67,7 +67,7 @@ def _check(doc: dict, entry: dict) -> None:
 
 def plan(batch: dict) -> dict:
     """يفحص الدفعة كلها دون كتابة. المعتمد سابقاً يُتخطى، والنظام غير الموجود في المكتبة يُذكر."""
-    out: dict = {"adopt": [], "replace": [], "done": [], "missing": []}
+    out: dict = {"adopt": [], "replace": [], "done": [], "missing": [], "without_replacement": []}
     laws: dict[str, dict] = {}
     for e in batch["articles"]:
         doc = _document(e)
@@ -90,7 +90,7 @@ def plan(batch: dict) -> dict:
             raise Mismatch(f"{law['document']['title']}: الاعتماد يغيّر مادة أخرى")
         out["adopt"].append({**law, "text": text})
     for e in batch["replaced"]:
-        if not e.get("start_source"):
+        if not legal_registry.is_official(e.get("start_source")):
             raise Mismatch(f"{e['law']}: لا مصدر رسمي مسجل لنفاذ ما حل محله")
         doc = _document(e)
         if not doc:
@@ -99,6 +99,8 @@ def plan(batch: dict) -> dict:
             out["done"].append(e["law"])
         else:
             out["replace"].append({"document": doc, "entry": e})
+            if not q1("SELECT 1 FROM documents WHERE official_url=? AND org_id IS NULL AND is_demo=0", (e.get("by_url"),)):
+                out["without_replacement"].append(e["law"])
     return out
 
 
@@ -155,7 +157,7 @@ def run_all(names: list[str], apply: bool = False) -> dict[str, dict]:
     out = {}
     for name, batch in batches.items():
         todo = plan(batch)
-        out[name] = {"applied": False, "done_before": todo["done"], "missing": todo["missing"], "backup": None,
+        out[name] = {"applied": False, "done_before": todo["done"], "missing": todo["missing"], "without_replacement": todo["without_replacement"], "backup": None,
                      "articles": [f"{e['law']}، {e['label']}" for law in todo["adopt"] for e in law["entries"]],
                      "replaced": [r["entry"]["law"] for r in todo["replace"]], "waiting_for_owner": not batch["approved_on"]}
     ready = [n for n in names if batches[n]["approved_on"] and (out[n]["articles"] or out[n]["replaced"])]
@@ -179,7 +181,7 @@ def _write(batch: dict) -> None:
         for r in todo["replace"]:
             c.execute("""UPDATE documents SET legal_status='repealed', status_evidence=?,
                          superseded_by_document_id=(SELECT id FROM documents WHERE official_url=? AND org_id IS NULL AND is_demo=0) WHERE id=?""",
-                      (r["entry"]["evidence"], r["entry"].get("by_url"), r["document"]["id"]))
+                      (f"{r['entry']['evidence']} مصدر تاريخ النفاذ: {r['entry']['start_source']}", r["entry"].get("by_url"), r["document"]["id"]))
 
 
 def run(name: str, apply: bool = False) -> dict:

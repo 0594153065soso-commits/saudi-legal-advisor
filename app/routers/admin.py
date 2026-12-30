@@ -1,4 +1,6 @@
 import json
+import shutil
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -502,7 +504,7 @@ def replacements_due() -> list[str]:
     for old, day in legal_registry.REPLACED_FROM.items():
         doc = q1("SELECT title FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND org_id IS NULL", (old,))
         if day <= today and doc and not q1("SELECT 1 FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND is_enabled=1 AND org_id IS NULL",
-                                           (legal_registry.REPLACED_BY[old][0],)):
+                                           (legal_registry.REPLACED_BY.get(old, ("",))[0],)):
             out.append(doc["title"])
     return out
 
@@ -647,6 +649,30 @@ def answer_audit(user=Depends(require("audit.read"))):
 @router.get("/audit-log")
 def audit_log(user=Depends(require("audit.read"))):
     return rows(q("SELECT * FROM audit_log ORDER BY id DESC LIMIT 300"))
+
+
+BACKUP_MAX_DAYS, DISK_MIN_BYTES = 7, 1024 ** 3
+
+
+@router.get("/alerts")
+def ops_alerts(user=Depends(require("audit.read"))):
+    """ما يحتاج انتباه المدير الآن: أخطاء الخادم ومحاولات الدخول خلال 24 ساعة، والمساحة، وآخر نسخة احتياطية."""
+    n = {r["action"]: r["n"] for r in q("SELECT action, COUNT(*) n FROM audit_log WHERE created_at >= datetime('now','-1 day') GROUP BY action")}
+    out = []
+    add = lambda code, count, message: out.append({"code": code, "count": count, "message": message})
+    if c := n.get("server.error"):
+        add("server_error", c, f"أخطاء غير متوقعة في الخادم خلال 24 ساعة: {c}. المسار والنوع في سجل الإجراءات.")
+    if c := n.get("auth.locked"):
+        add("auth_locked", c, f"مرات قفل الدخول بعد محاولات خاطئة خلال 24 ساعة: {c}. قد يكون البريد المجرَّب غير مسجل.")
+    if (c := n.get("auth.mfa_failed", 0)) >= 5:
+        add("mfa_failed", c, f"رموز تحقق خاطئة خلال 24 ساعة: {c}.")
+    free = shutil.disk_usage(Path(settings.db_path).resolve().parent)[2]
+    if free < DISK_MIN_BYTES:
+        add("disk_low", 1, f"المساحة الباقية على القرص {free // 1024 ** 2} م.ب فقط.")
+    last = q1("SELECT MAX(created_at) t FROM audit_log WHERE action='backup.done'")["t"]
+    if not last or q1("SELECT ? < datetime('now', ?) old", (last, f"-{BACKUP_MAX_DAYS} days"))["old"]:
+        add("backup_old", 1, f"آخر نسخة احتياطية مسجلة: {last[:10] if last else 'لا توجد'}. شغّل scripts/backup.py.")
+    return {"alerts": out, "last_backup": last}
 
 
 @router.get("/stats")
