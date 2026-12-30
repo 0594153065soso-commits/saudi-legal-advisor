@@ -19,8 +19,11 @@ OLD_NOTES_SAFE_UNTIL = date(2027, 10, 16)
 
 _COURT, _PAPER, _DEED = "أحكام وقرارات", "شيكات وسندات", "عقود ومستندات أخرى"
 QUESTIONS = {
+    "role": {
+        "question": "تريد رفع دعوى جديدة أم الرد على دعوى مرفوعة عليك؟", "why": "خطوات من يرفع الدعوى غير خطوات من يرد عليها، فلا نعرض خطوات قبل أن نعرف.",
+        "options": [("new", "أريد رفع دعوى جديدة"), ("reply", "الدعوى مرفوعة عليّ وأريد الرد أو المتابعة")]},
     "side": {
-        "question": "المبلغ لك أم عليك؟", "why": "خطوات من يطالب بحقه غير خطوات من يُطلب منه السداد، فلا نعرض خطوات قبل أن نعرف.",
+        "question": "المبلغ أو الحق لك أم عليك؟", "why": "خطوات من يطالب بحقه غير خطوات من يُطلب منه السداد، فلا نعرض خطوات قبل أن نعرف.",
         "options": [("mine", "لي: أريد أن يصلني"), ("against", "عليّ: يُطلب مني سداده، أو أنا كفيل فيه")]},
     "instrument": {
         "question": "ما الذي يثبت المبلغ لديك؟", "why": "نوع المستند هو ما يحدد: طلب تنفيذ مباشر، أو دعوى أمام المحكمة أولاً.",
@@ -37,10 +40,10 @@ QUESTIONS = {
         "question": "كم مضى على التاريخ المكتوب في الشيك؟", "why": "للشيك مدد قصيرة، ومرور عشر سنوات يمنع قبول طلب التنفيذ.",
         "options": [("recent", "7 أشهر أو أقل"), ("late", "أكثر من 7 أشهر ولم تمض 10 سنوات"), ("old", "أكثر من 10 سنوات")]},
     "due": {
-        "question": "هل حلّ موعد السداد؟", "why": "لا تنفيذ قبل حلول الموعد، ومرور سنوات طويلة عليه قد يمنع الطلب.",
+        "question": "هل حلّ موعد السداد أو التنفيذ؟", "why": "لا تنفيذ قبل حلول الموعد، ومرور سنوات طويلة عليه قد يمنع الطلب.",
         "options": [("yes", "نعم، ولم تمض عليه 10 سنوات"), ("old", "نعم، ومضت عليه أكثر من 10 سنوات"), ("no", "لا، لم يحل بعد")]},
     "debtor": {
-        "question": "من الذي عليه المبلغ؟", "why": "صفة المدين تغيّر الجهة المختصة، وقد توجب إخطاره قبل التقديم.",
+        "question": "من الذي عليه المبلغ أو الحق؟", "why": "صفة المدين تغيّر الجهة المختصة، وقد توجب إخطاره قبل التقديم.",
         "options": [("person", "فرد"), ("company", "شركة خاصة"), ("deceased", "شخص متوفى"), ("government", "جهة حكومية")]},
     "origin": {
         "question": "ما أصل المبلغ؟", "why": "المحكمة المختصة تختلف بحسب طبيعة المطالبة.",
@@ -91,6 +94,7 @@ REFS = {
     "com17_company": (COMM, 17, "في الدعاوى المتعلقة بالشركات، يكون الاختصاص المكاني للمحكمة التي يقع في نطاق اختصاصها المقر الرئيس للشركة"),
     "com19": (COMM, 19, "أن يخطر المدعي المدعى عليه كتابة بأداء الحق المدعى به قبل (خمسة عشر) يوماً"),
     "com24": (COMM, 24, "لا تسمع الدعاوى التي تختص بنظرها المحكمة بعد مضي (خمس) سنوات"),
+    "com78": (COMM, 78, "الدعاوى اليسيرة التي لا تزيد على خمسين ألف ريال، وفق ما يحدده المجلس"),
     "comreg31": (COMM_REG, 31, "تزيد على خمسمائة ألف ريال"),
     "comreg51": (COMM_REG, 51, "يجب أن يكون رفع جميع الدعاوى التي تختص بنظرها المحكمة"),
     "comreg69": (COMM_REG, 69, "يجب أن يخطر المدعي المدعى عليه"),
@@ -203,8 +207,10 @@ def topic(text: str) -> str | None:
 # ------------------------------------------------------------------ الأسئلة
 def path(answers: dict, kind: str = "money_claim") -> list[str]:
     """الأسئلة اللازمة لهذه الإجابات بترتيبها. ينقص السؤال الذي لا يغير النتيجة."""
-    seq = ["side"]
-    if answers.get("side") != "mine" or kind == "enforcement":
+    if kind == "lawsuit":
+        return ["role"]
+    seq = ["side"]  # طلب التنفيذ يُسأل عن سنده وعمره كالمطالبة المالية، فليس كل حكم سنداً تنفيذياً
+    if answers.get("side") != "mine":
         return seq
     seq.append("instrument")
     ins = answers.get("instrument")
@@ -272,7 +278,8 @@ NOTE_LIMIT = ("الدعوى المبنية على السند أو الكمبيا
 VENUE = ("الدعوى في الأصل أمام محكمة مكان إقامة المدعى عليه. فإن كان ليس له مكان إقامة في المملكة فأمام محكمة مكان إقامتك.", ["sh36"])
 VENUE_COM = ("ما لم تتفقا كتابة على غير ذلك، فالدعوى أمام محكمة مكان إقامة المدعى عليه. فإن كان ليس له مكان إقامة في المملكة فأمام محكمة مكان إقامتك. "
              "ويجوز رفعها حيث أُبرم العقد أو نُفذ أو كان واجب التنفيذ.", ["com17"])
-VENUE_COMPANY = ("الدعاوى المتعلقة بالشركات أمام محكمة المقر الرئيس للشركة.", ["com17_company"])
+VENUE_COMPANY = ("إن تعلقت الدعوى بشركة فأمام محكمة مقرها الرئيس.", ["com17_company"])
+LAWYER = ("هذه الدعوى يرفعها محامٍ. ويُستثنى من ذلك الدعاوى اليسيرة التي لا تزيد على 50 ألف ريال، وفق ما يحدده المجلس. لم نتحقق هل عدّل المجلس هذا الحد.", ["comreg51", "com78"])
 
 
 def _enforcement(a: dict) -> dict:
@@ -377,13 +384,13 @@ def _lawsuit(a: dict) -> dict:
     elif origin == "partnership":
         court = "المحكمة التجارية"
         points += [("النزاع الناشئ عن عقد مشاركة، أو عن تطبيق نظام الشركات، تنظره المحكمة التجارية.", ["com16_3", "com16_4"]),
-                   ("هذه الدعوى يرفعها محامٍ.", ["comreg51"]), VENUE_COMPANY, *commercial]
+                   LAWYER, VENUE_COM, VENUE_COMPANY, *commercial]
         gaps.append("إن كانت المساهمة في عقار فقد تكون المحكمة العامة هي المختصة، فلا تعتمد المحكمة التجارية قبل أن تتحقق.")
         need += ["com16_3", "com16_4", "sh31_shares"]
     elif origin == "traders":
         court = "المحكمة التجارية"
         points += [("النزاع بين تاجرين بسبب أعمالهما التجارية تنظره المحكمة التجارية.", ["com16_1"]),
-                   ("هذه الدعوى يرفعها محامٍ، ويُستثنى من ذلك الدعاوى اليسيرة.", ["comreg51"]), VENUE_COM, *commercial, small]
+                   LAWYER, VENUE_COM, *commercial, small]
         need.append("com16_1")
     elif origin == "vs_trader_high":
         court = "المحكمة التجارية"
@@ -408,6 +415,8 @@ def _lawsuit(a: dict) -> dict:
     elif a["due"] == "old":
         gaps.append("مضت أكثر من 10 سنوات على الاستحقاق، فقد لا تُسمع الدعوى إن أنكر المدين ودفع بمرور المدة.")
         points.append(("الحق لا ينقضي بمرور الزمن، لكن الدعوى به لا تُسمع على المنكر بعد 10 سنوات إلا باستثناء.", ["civ295"]))
+    if a["due"] == "old" and origin == "unknown":
+        points.append(("إن كان المبلغ من تعامل تجاري فالمدة أقصر: لا تُسمع الدعوى التجارية بعد 5 سنوات من نشوء الحق، ما لم يقر المدعى عليه أو تقبل المحكمة العذر.", ["com24"]))
     if a["due"] == "unknown":
         gaps.append("لم تؤكد حلول موعد السداد، وهو ما يبنى عليه طلبك.")
     if a["debtor"] == "deceased":
@@ -418,21 +427,30 @@ def _lawsuit(a: dict) -> dict:
     return _result("lawsuit", "ارفع دعوى بصحيفة دعوى عبر ناجز.", "lawsuit", court, points, gaps, need)
 
 
-def _debtor() -> dict:
-    return _result("debtor", "المبلغ يُطلب منك، فلا نعرض لك خطوات من يطالب بحقه.",
+def _debtor(title: str = "المبلغ يُطلب منك، فلا نعرض لك خطوات من يطالب بحقه.") -> dict:
+    return _result("debtor", title,
                    gaps=["لم نوثق بعد خطوات الرد على الدعوى أو الاعتراض أو إثبات السداد أو الإعسار، فلا نخمّن لك.",
                          "إن وصلك تبليغ من محكمة فلا تهمل موعده، وافتح القضية أو الطلب من حسابك في ناجز لترى المطلوب منك."])
 
 
+def _new_or_reply(role: str) -> dict:
+    if role == "new":
+        return _result("service", "خطوات رفع صحيفة دعوى عبر ناجز.", "lawsuit", None, [VENUE],
+                       ["لم نحدد المحكمة المختصة لأننا لم نسأل عن نوع النزاع. إن كان طلبك مبلغاً مالياً فأجب عن أسئلة المطالبة المالية."])
+    if role == "reply":
+        return _debtor("الدعوى مرفوعة عليك، فلا نعرض لك خطوات من يرفع دعوى جديدة.")
+    return _result("undetermined", "حدد أولاً هل ترفع دعوى جديدة أم ترد على دعوى عليك.",
+                   gaps=["إن وصلك تبليغ من محكمة أو كان اسمك «المدعى عليه» فالدعوى مرفوعة عليك.", "لا نعرض خطوات قبل ذلك، فخطوات الطرفين مختلفة."])
+
+
 def decide(answers: dict, kind: str = "money_claim") -> dict:
+    if kind == "lawsuit":
+        return _new_or_reply(answers["role"])
     if answers["side"] == "against":
         return _debtor()
     if answers["side"] == "unknown":
         return _result("undetermined", "حدد أولاً هل المبلغ لك أم عليك.",
                        gaps=["إن كنت تنتظر أن يصلك المبلغ فهو لك. وإن كنت من استلفه أو وقّع على سداده أو كفل غيره فهو عليك.", "لا نعرض خطوات قبل ذلك، فخطوات الطرفين مختلفة."])
-    if kind == "enforcement":
-        return _result("service", "خطوات تقديم طلب التنفيذ.", kind, "محكمة التنفيذ", [("طلب التنفيذ يحتاج سنداً تنفيذياً حلّ موعد أدائه.", ["enf7"])],
-                       ["لم نتحقق من أن مستندك سند تنفيذي. إن كان طلبك مبلغاً مالياً فأجب عن أسئلة المطالبة المالية."])
     if answers["instrument"] == "judgment_open":
         return _result("not_final", "لا يُقدَّم طلب التنفيذ بحكم غير نهائي ما لم يكن مشمولاً بالنفاذ المعجل.",
                        points=[("السند التنفيذي هو الحكم النهائي، أو الحكم المشمول بالنفاذ المعجل.", ["enf7_judgment", "enf7_fast"])],
@@ -474,15 +492,12 @@ def saved_answers(case_id: int) -> list[dict]:
 def ask(text: str, answers: dict | None = None, forced: str | None = None) -> dict:
     kind = forced or topic(text)
     t = arabic.normalize(text)
-    if kind in ("money_claim", "enforcement"):
+    if kind:
         ans = clean(answers or {}, kind)
         nq = next_question(ans, kind)
         result = None if nq else decide(ans, kind)
         if result and result["service"] and _INSOLVENT.search(t):
             result["gaps"].append("ذكرت الإعسار أو الإفلاس. لم نوثق أثره على طلبك، فقد يغيّر الطريق أو يوقفه.")
         return {"topic": kind, "answers": ans, "kept": known(answers or {}), "given": _given(ans), "question": nq, "result": result, "message": None}
-    out = {"topic": kind, "answers": {}, "kept": {}, "given": [], "question": None, "result": None, "message": None}
-    if kind is None:
-        return out | {"message": DEBTOR_SIDE if _AGAINST.search(t) or _EXISTING.search(t) else NO_GUIDE}
-    return out | {"result": _result("service", "خطوات رفع صحيفة دعوى عبر ناجز.", kind, None, [VENUE],
-                                    ["لم نحدد المحكمة المختصة لأن وصفك لا يوضح نوع النزاع. إن كان طلبك مبلغاً مالياً فأجب عن أسئلة المطالبة المالية."])}
+    out = {"topic": None, "answers": {}, "kept": {}, "given": [], "question": None, "result": None, "message": None}
+    return out | {"message": DEBTOR_SIDE if _AGAINST.search(t) or _EXISTING.search(t) else NO_GUIDE}

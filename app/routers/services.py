@@ -29,7 +29,7 @@ def service(code: str):
 class AskIn(BaseModel):
     text: str = Field(default="", max_length=8000)
     answers: dict[str, str] = Field(default_factory=dict, max_length=10)
-    topic: Literal["money_claim", "enforcement"] | None = None
+    topic: Literal["money_claim", "enforcement", "lawsuit"] | None = None
 
 
 @router.post("/services/ask")
@@ -39,7 +39,7 @@ def ask(body: AskIn):
 
 class ProcedureIn(BaseModel):
     answers: dict[str, str] = Field(default_factory=dict, max_length=10)
-    topic: Literal["money_claim", "enforcement"] = "money_claim"
+    topic: Literal["money_claim", "enforcement", "lawsuit"] = "money_claim"
 
 
 @router.get("/cases/{case_id}/procedure")

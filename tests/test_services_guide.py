@@ -327,10 +327,48 @@ def test_understands_the_request_or_says_it_has_no_guide(client, laws, text, top
     assert r["topic"] == topic
     if topic is None:
         assert r["message"] in (route.NO_GUIDE, route.DEBTOR_SIDE) and r["result"] is None and r["question"] is None
-    elif topic in ("money_claim", "enforcement"):  # لا خطوات لأحد قبل أن نعرف هل المبلغ له أم عليه
-        assert r["question"]["key"] == "side" and r["result"] is None
-    else:
-        assert r["result"]["service"]["code"] == "lawsuit" and r["result"]["court"] is None
+    else:  # لا خطوات لأحد قبل أن نعرف هل المبلغ له أم عليه، وهل يرفع دعوى أم يرد عليها
+        assert r["question"]["key"] == ("role" if topic == "lawsuit" else "side") and r["result"] is None
+
+
+@pytest.mark.parametrize("text", ["كيف اقدم رد على دعوى", "كيف اقدم مذكرة دفاع في دعوى", "ابي اسجل دخول القضية انا المدعى عليه", "ابي اقدم على القضية المرفوعة علي", "كيف أرفع دعوى"])
+def test_a_defendant_never_gets_the_claimants_steps(client, laws, text):
+    get = lambda answers: client.post("/api/services/ask", json={"text": text, "topic": "lawsuit", "answers": answers}).json()  # noqa: E731
+    first = client.post("/api/services/ask", json={"text": text}).json()
+    assert first["result"] is None
+    assert get({})["question"]["key"] == "role" and {o["code"] for o in get({})["question"]["options"]} == {"new", "reply", "unknown"}
+    assert get({"role": "new"})["result"]["service"]["code"] == "lawsuit" and get({"role": "new"})["result"]["court"] is None
+    for role, outcome in (("reply", "debtor"), ("unknown", "undetermined")):
+        assert get({"role": role})["result"]["outcome"] == outcome and get({"role": role})["result"]["service"] is None
+
+
+@pytest.mark.parametrize("text, answers, outcome", [
+    ("عندي حكم محكمين على شركة وابي انفذه", {"instrument": "arbitration"}, "outside"),
+    ("عندي حكم ابتدائي مو نهائي وابي انفذه", {"instrument": "judgment_open"}, "not_final"),
+    ("عندي حكم أجنبي من مصر وابي انفذه", {"instrument": "foreign"}, "outside"),
+    ("عندي حكم من 12 سنة وابي انفذه", {"instrument": "judgment", "due": "old"}, "blocked"),
+    ("عندي حكم نهائي وأبي أنفذه", {"instrument": "judgment", "due": "yes", "debtor": "person"}, "enforcement"),
+])
+def test_an_enforcement_request_checks_the_document_first(client, laws, text, answers, outcome):
+    r = client.post("/api/services/ask", json={"text": text, "answers": {"side": "mine"}}).json()
+    assert r["topic"] == "enforcement" and r["question"]["key"] == "instrument" and r["result"] is None
+    r = client.post("/api/services/ask", json={"text": text, "answers": {"side": "mine"} | answers}).json()["result"]
+    assert r["outcome"] == outcome and bool(r["service"]) == (outcome == "enforcement")
+
+
+@pytest.mark.parametrize("origin, debtor", [("traders", "company"), ("partnership", "person")])
+def test_the_lawyer_exception_states_its_own_limit(laws, origin, debtor):
+    text = next(p["text"] for p in decide("ordinary", "yes", debtor, origin)["points"] if "محامٍ" in p["text"])
+    assert "50 ألف" in text and "المجلس" in text and "مليون" not in text
+
+
+def test_partnership_between_people_is_not_sent_only_to_a_company_seat(laws):
+    r = decide("ordinary", "yes", "person", "partnership")
+    assert "مكان إقامة المدعى عليه" in said(r) and "إن تعلقت الدعوى بشركة" in said(r)
+
+
+def test_an_old_debt_of_unknown_origin_mentions_the_commercial_limit(laws):
+    assert "5 سنوات" in said(decide("ordinary", "old", "person", "unknown"))
 
 
 def test_debtor_is_told_the_guide_is_for_claimants(client):
@@ -347,7 +385,7 @@ def test_nobody_gets_steps_before_saying_whose_money_it_is(client, laws):
         r = client.post("/api/services/ask", json={"text": text, "answers": {"side": "against"}}).json()
         assert r["result"]["outcome"] == "debtor" and r["result"]["service"] is None
         assert client.post("/api/services/ask", json={"text": text, "answers": {"side": "unknown"}}).json()["result"]["service"] is None
-        assert client.post("/api/services/ask", json={"text": text, "answers": {"side": "mine"}}).json()["result"]["service"]["code"] == "enforcement"
+        assert client.post("/api/services/ask", json={"text": text, "answers": {"side": "mine"}}).json()["question"]["key"] == "instrument"
     assert decide(side="against")["service"] is None and decide(side="unknown")["outcome"] == "undetermined"
     for a in PATHS:
         if a["side"] != "mine":
@@ -421,8 +459,11 @@ def test_enforcement_case_stays_an_enforcement_request(client, laws):
     url = f"/api/cases/{new_case(client, a, 'كيف أقدم طلب تنفيذ حكم حضانة صادر لي من المحكمة')}/procedure"
     d = client.get(url, headers=a).json()
     assert d["topic"] == "enforcement" and d["question"]["key"] == "side"
-    r = client.put(url, json={"answers": {"side": "mine"}, "topic": "enforcement"}, headers=a).json()
+    full = {"side": "mine", "instrument": "judgment", "due": "yes", "debtor": "person"}
+    r = client.put(url, json={"answers": full, "topic": "enforcement"}, headers=a).json()
     assert r["result"]["service"]["code"] == "enforcement" and client.get(url, headers=a).json()["result"] == r["result"]
+    assert client.put(url, json={"answers": {"role": "new"}, "topic": "lawsuit"}, headers=a).json()["result"]["service"]["code"] == "lawsuit"
+    assert client.get(url, headers=a).json()["topic"] == "lawsuit"
     assert client.put(url, json={"answers": {"side": "mine"}, "topic": "money_claim"}, headers=a).json()["question"]["key"] == "instrument"
 
 
@@ -476,8 +517,8 @@ def test_saved_procedure_answers_are_readable_for_the_data_export(client):
     cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
     assert route.saved_answers(cid) == []
     client.put(f"/api/cases/{cid}/procedure", json={"answers": {"side": "mine", "instrument": "ordinary", "due": "yes"}}, headers=a)
-    assert route.saved_answers(cid) == [{"question": "المبلغ لك أم عليك؟", "answer": "لي: أريد أن يصلني"}, {"question": "ما الذي يثبت المبلغ لديك؟", "answer": "عقد عادي أو فاتورة أو تحويل بنكي أو رسائل"},
-                                        {"question": "هل حلّ موعد السداد؟", "answer": "نعم، ولم تمض عليه 10 سنوات"}]
+    assert route.saved_answers(cid) == [{"question": "المبلغ أو الحق لك أم عليك؟", "answer": "لي: أريد أن يصلني"}, {"question": "ما الذي يثبت المبلغ لديك؟", "answer": "عقد عادي أو فاتورة أو تحويل بنكي أو رسائل"},
+                                        {"question": "هل حلّ موعد السداد أو التنفيذ؟", "answer": "نعم، ولم تمض عليه 10 سنوات"}]
 
 
 def test_my_data_export_has_the_saved_procedure(client):

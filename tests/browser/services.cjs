@@ -35,6 +35,11 @@ const ok = (cond, what) => { console.log(cond ? "✓" : "✗", what); if (!cond)
     ok(await page.locator(".svc-given li").count() === 3, say("إلغاء التغيير لا يضيّع إجابة"));
     ok(await page.evaluate(() => [...document.querySelectorAll(".svc-options button, .svc-given button")].every((e) => e.getBoundingClientRect().height >= 43)), say("الأزرار تكفي للمس"));
 
+    await ask("كيف اقدم رد على دعوى"); await page.waitForFunction(() => (document.querySelector("#svcq") || {}).innerText?.includes("دعوى جديدة"));
+    ok(await page.locator("#svc-out details.stage").count() === 0, say("من يرد على دعوى يُسأل قبل أي خطوة"));
+    await pick("الدعوى مرفوعة عليّ وأريد الرد أو المتابعة");
+    ok(await focused("svcr") && await page.locator("#svc-out details.stage").count() === 0, say("المدعى عليه لا يرى خطوات رفع دعوى"));
+
     await ask("أبغى أجدد رخصة القيادة"); await page.waitForSelector("#svcm");
     ok(await page.locator("#svc-out details.stage").count() === 0 && (await page.locator("#svcm").innerText()).includes("لا نخمّن"), say("خدمة غير موثقة: لا خطوات"));
 

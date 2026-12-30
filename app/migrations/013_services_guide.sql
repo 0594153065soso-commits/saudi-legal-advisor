@@ -47,6 +47,6 @@ CREATE TABLE IF NOT EXISTS service_checks (
 CREATE TABLE IF NOT EXISTS case_procedures (
     case_id INTEGER PRIMARY KEY REFERENCES cases(id) ON DELETE CASCADE,
     answers_json TEXT NOT NULL DEFAULT '{}',
-    topic TEXT NOT NULL DEFAULT 'money_claim' CHECK (topic IN ('money_claim','enforcement')),
+    topic TEXT NOT NULL DEFAULT 'money_claim' CHECK (topic IN ('money_claim','enforcement','lawsuit')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
