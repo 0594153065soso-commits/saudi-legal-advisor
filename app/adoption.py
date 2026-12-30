@@ -9,7 +9,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from . import arabic, boe, library
+from . import arabic, boe, library, newer
 from .config import settings
 from .db import get_conn, q, q1, tx
 
@@ -36,14 +36,24 @@ def _document(entry: dict) -> dict | None:
 
 
 def _new_text(full_text: str, entry: dict) -> str:
-    hidden = f"{entry['label']}:\n{boe.UNMERGED}"
-    if full_text.count(hidden) != 1:
-        raise Mismatch(f"{entry['law']}، {entry['label']}: لم توجد المادة محجوبة مرة واحدة")
-    return full_text.replace(hidden, f"{entry['label']}:\n{entry['new_text']}")
+    """المادة محجوبة لأن تعديلها لم يُدمج، أو ظاهرة بنصها السابق (in_place) لأن التعديل أحدث من نسخة المكتبة."""
+    current = f"{entry['label']}:\n{entry['old_text'] if entry.get('in_place') else boe.UNMERGED}"
+    if full_text.count(current) != 1:
+        raise Mismatch(f"{entry['law']}، {entry['label']}: لم توجد المادة بحالتها المتوقعة مرة واحدة")
+    return full_text.replace(current, f"{entry['label']}:\n{entry['new_text']}")
 
 
 def _check(doc: dict, entry: dict) -> None:
     where = f"{entry['law']}، {entry['label']}"
+    if entry["effective_on"] > library.now_iso()[:10]:
+        raise Mismatch(f"{where}: لم يبدأ نفاذ التعديل بعد")
+    if entry.get("in_place"):
+        now = q1("SELECT text FROM articles WHERE version_id=? AND label=?", (doc["current_version_id"], entry["label"]))
+        if not now or _flat(now["text"]) != _flat(entry["old_text"]):
+            raise Mismatch(f"{where}: النص السابق في المكتبة غير الذي رُوجع")
+        if not any((n["url"], n["label"], n["change"], n["new_text"]) == (entry["url"], entry["label"], "text", entry["new_text"]) for n in newer.ENTRIES):
+            raise Mismatch(f"{where}: النص الجديد لا يرد حرفياً في سجل أم القرى")
+        return
     row = q1("SELECT old_text, notes FROM amended_articles WHERE version_id=? AND label=?", (doc["current_version_id"], entry["label"]))
     if not row or _flat(row["old_text"]) != _flat(entry["old_text"]):
         raise Mismatch(f"{where}: النص السابق في المكتبة غير الذي رُوجع")
@@ -53,8 +63,6 @@ def _check(doc: dict, entry: dict) -> None:
         raise Mismatch(f"{where}: النص الجديد لا يرد حرفياً في نص التعديل المحفوظ")
     if entry["change"] == "heading_only" and entry["new_text"] != entry["old_text"]:
         raise Mismatch(f"{where}: التعديل للعنوان وحده، فلا يتغير نص المادة")
-    if entry["effective_on"] > library.now_iso()[:10]:
-        raise Mismatch(f"{where}: لم يبدأ نفاذ التعديل بعد")
 
 
 def plan(batch: dict) -> dict:
@@ -145,8 +153,8 @@ def run(name: str, apply: bool = False) -> dict:
     todo = plan(batch)
     out = {"applied": False, "done_before": todo["done"], "missing": todo["missing"], "backup": None,
            "articles": [f"{e['law']}، {e['label']}" for law in todo["adopt"] for e in law["entries"]],
-           "replaced": [r["entry"]["law"] for r in todo["replace"]]}
-    if not apply or not (todo["adopt"] or todo["replace"]):
+           "replaced": [r["entry"]["law"] for r in todo["replace"]], "waiting_for_owner": not batch["approved_on"]}
+    if not apply or not batch["approved_on"] or not (todo["adopt"] or todo["replace"]):
         return out
     out["backup"] = backup().name
     for law in todo["adopt"]:

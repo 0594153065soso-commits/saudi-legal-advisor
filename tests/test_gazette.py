@@ -150,3 +150,21 @@ def test_a_date_inside_the_text_is_not_the_start_of_the_whole_document():
     inner = "المادة الثالثة والعشرون:\nتُنشر النماذج والأدلة، ويُعمل بها من تاريخ نشرها، أو من التاريخ المحدد فيها.\n"
     assert collector.effective_date(inner + "المادة الخامسة والعشرون:\nيُعمل بهذه اللائحة من تاريخ نفاذ النظام.", day) is None
     assert collector.effective_date(inner + "تنشر اللائحة في الجريدة الرسمية، ويعمل بها بعد (ثلاثين) يومًا من تاريخ نشرها.", day) == "2026-11-29"
+
+
+def test_a_held_law_enters_from_its_saved_page_once_it_starts(client, monkeypatch):
+    """بلا اتصال: النص محفوظ أصلاً، فإذا بدأ العمل به أُعيد فحصه بالشروط نفسها. وما لم يبدأ يبقى."""
+    monkeypatch.setattr(collector.reg, "GAZETTE_WITH_WARNING", {f"https://www.uqn.gov.sa/details?p={k}" for k in (990031, 990032)})
+    last, today = "يعمل بهذا النظام بعد (تسعين) يوماً من تاريخ نشره.", dt.date.today()
+    (a, da), (b, db_) = run("نظام اصطناعي للجريدة 31", 990031, last, today), run("نظام اصطناعي للجريدة 32", 990032, last, today)
+    assert not a["auto_approved"] and not b["auto_approved"]
+    monkeypatch.setitem(collector.reg.GAZETTE_STARTS, "https://www.uqn.gov.sa/details?p=990031", (today.isoformat(), "قرار اصطناعي"))
+    out = collector.recheck_held()
+    assert "نظام اصطناعي للجريدة 31" in out["entered"] and "نظام اصطناعي للجريدة 32" in out["still_held"]
+    d = q1("SELECT * FROM documents WHERE id=?", (da["id"],))
+    assert d["approval_mode"] == "auto_gazette" and d["legal_status"] == "unverified"
+    assert "قرار اصطناعي" in d["status_evidence"]
+    assert "نظام اصطناعي للجريدة 31" not in collector.recheck_held()["entered"]
+    with tx() as c:
+        c.execute("UPDATE documents SET is_enabled=0 WHERE id IN (?,?)", (da["id"], db_["id"]))
+    library._INDEX.invalidate()

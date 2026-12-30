@@ -494,6 +494,36 @@ def _fetch_target(target_id: int, fetch: Fetcher | None, run_id: str, acquired_v
             "extract_error": err, "auto_approved": auto["approved"], "auto_reasons": auto["reasons"], "legal_status": auto["status"]}
 
 
+def recheck_held() -> dict:
+    """بلا اتصال: نص من أم القرى حُجب لأن العمل به لم يبدأ، يُعاد فحصه من أصله المحفوظ بالشروط نفسها، فيدخل حين يبدأ."""
+    out: dict[str, list[str]] = {"entered": [], "still_held": []}
+    for r in q("""SELECT t.id target_id, d.id, d.title, d.official_url url, v.id version_id, v.original_sha256 sha, v.extraction_method method
+                  FROM collection_targets t JOIN documents d ON d.id=t.document_id
+                  JOIN document_versions v ON v.document_id=d.id AND v.review_status='pending'
+                  WHERE t.source_domain=? AND t.status='downloaded' AND d.is_demo=0 AND v.original_mime LIKE 'text/html%'""", (GAZETTE_DOMAIN,)):
+        url = r["url"]
+        if url not in reg.GAZETTE_WITH_WARNING or url in reg.KNOWN_LATER_AMENDMENTS:
+            continue
+        page_text = html_to_text(library.read_original(r["version_id"])[1])
+        g = parse_gazette(page_text)
+        if not g:
+            continue
+        if url in reg.GAZETTE_STARTS:
+            g["starts_about"], g["start_proof"] = reg.GAZETTE_STARTS[url]
+        res = auto_approval.evaluate(r["id"], r["version_id"], source=source_for_url(url), page_text=page_text, method=r["method"], extract_error=None,
+                                     fetched_sha256=r["sha"], blockers=not_started(g),
+                                     warned_mode="auto_gazette" if g["starts_about"] or url in reg.GAZETTE_START_UNREAD else None)
+        if res["approved"]:
+            with tx() as c:
+                c.execute("UPDATE documents SET status_evidence=? WHERE id=?", (gazette_evidence(g), r["id"]))
+                c.execute("UPDATE collection_targets SET auto_result=? WHERE id=?",
+                          ("معتمدة آلياً (مع تنبيه: حالته الحالية غير متحقق منها)", r["target_id"]))
+        out["entered" if res["approved"] else "still_held"].append(r["title"])
+    if out["entered"]:
+        library._INDEX.invalidate()
+    return out
+
+
 def _crawl_delay(r: Resp) -> float:
     if r.status >= 400:
         return 0.0

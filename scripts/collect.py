@@ -7,6 +7,7 @@
   python scripts/collect.py import-bundle DIR          استيراد حزمة سُجلت على جهاز آخر (تحقق من بصمة كل ملف ثم المسار نفسه)
   python scripts/collect.py fill-amended [DIR ...]      النص القديم ونص التعديل للمواد المحجوبة في مكتبة حُمّلت قبل هذه الميزة
   python scripts/collect.py adopt-amendments [--apply]  فحص المواد المعدلة التي وافق عليها المالك، ثم اعتمادها مع --apply بعد نسخة احتياطية
+  python scripts/collect.py recheck-held               بلا اتصال: ما حُجب لأن العمل به لم يبدأ يُعاد فحصه من أصله المحفوظ
   python scripts/collect.py restore-originals DIR ...   إعادة حفظ الأصول التي لا تُفتح (مفتاح ضائع) من ملفات الحزمة بعد مطابقة بصمتها
   python scripts/collect.py report [--json F] [--md F] أرقام فعلية من قاعدة البيانات
 ما يُنزّل يُعتمد آلياً فقط إن اجتاز شروط AUTO_APPROVAL_POLICY=official_source (app/auto_approval.py)، ويوسم
@@ -82,7 +83,10 @@ def main(argv):
     elif cmd == "fill-amended":
         print(json.dumps(amended.fill([Path(a) for a in argv[2:]]), ensure_ascii=False))
     elif cmd == "adopt-amendments":
-        print(json.dumps(adoption.run("batch1", apply="--apply" in argv), ensure_ascii=False, indent=1))
+        for batch in ("batch1", "batch2"):
+            print(json.dumps({batch: adoption.run(batch, apply="--apply" in argv)}, ensure_ascii=False, indent=1))
+    elif cmd == "recheck-held":
+        print(json.dumps(collector.recheck_held(), ensure_ascii=False, indent=1))
     elif cmd == "restore-originals":
         print(json.dumps(library.restore_originals([Path(a) for a in argv[2:]]), ensure_ascii=False))
     elif cmd == "report":
