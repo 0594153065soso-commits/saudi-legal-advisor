@@ -102,3 +102,5 @@ def test_real_batch_is_what_the_owner_approved():
     assert [r["law"] for r in b["replaced"]] == ["نظام العمل التطوعي"]
     assert all(len(a["sources"]) >= 2 and a["effective_on"] <= b["approved_on"] and "مستنتج" in a["effective"] for a in b["articles"])
     assert all(legal_registry.REPLACED_FROM[r["url"]] == r["replaced_on"] for r in b["replaced"])
+    new = b["replaced"][0]["by_url"]  # النظام الذي حل محله: هدف جمع، ويُعرض بتنبيه حالته لا على أنه نافذ
+    assert new in legal_registry.GAZETTE_WITH_WARNING and any(t["official_url"] == new for t in legal_registry.TARGETS)

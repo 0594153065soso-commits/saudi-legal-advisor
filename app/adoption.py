@@ -153,7 +153,9 @@ def run(name: str, apply: bool = False) -> dict:
         _adopt(law, batch)
     with tx() as c:
         for r in todo["replace"]:
-            c.execute("UPDATE documents SET legal_status='repealed', status_evidence=? WHERE id=?", (r["entry"]["evidence"], r["document"]["id"]))
+            c.execute("""UPDATE documents SET legal_status='repealed', status_evidence=?,
+                         superseded_by_document_id=(SELECT id FROM documents WHERE official_url=? AND org_id IS NULL AND is_demo=0) WHERE id=?""",
+                      (r["entry"]["evidence"], r["entry"].get("by_url"), r["document"]["id"]))
     library._INDEX.invalidate()
     out["applied"] = True
     return out
