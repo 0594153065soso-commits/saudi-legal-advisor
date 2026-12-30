@@ -8,9 +8,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, analysis, db, seed
+from . import __version__, analysis, db, seed, services_guide
 from .config import settings
-from .routers import admin, auth, cases, public
+from .routers import admin, auth, cases, public, services
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 log = logging.getLogger("sla")
@@ -38,6 +38,7 @@ for _name in ("uvicorn.access", "uvicorn.error", "sla"):
 async def lifespan(app: FastAPI):
     db.migrate()
     seed.seed()
+    services_guide.load()
     if settings.warm_up:
         threading.Thread(target=analysis.search_page, args=("فصل من العمل",), daemon=True).start()  # فهرسة المكتبة قبل أول سؤال
     yield
@@ -75,6 +76,7 @@ app.include_router(auth.router)
 app.include_router(public.router)
 app.include_router(cases.router)
 app.include_router(admin.router)
+app.include_router(services.router)
 
 
 @app.get("/api/health")

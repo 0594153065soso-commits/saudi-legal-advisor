@@ -1,0 +1,308 @@
+"""دليل الخدمات والإجراءات: ترتيب الخطوات ومصادرها، ومنع أي بند غير موجود في مصدره، وتحديد المسار، والعزل عن التحليل القانوني."""
+import copy
+import itertools
+import json
+import re
+from datetime import date, timedelta
+
+import pytest
+
+from app import db, services_guide as guide, services_route as route
+from tests.conftest import admin_headers, analyze, make_user, new_case
+
+FILES = sorted(guide.DATA.glob("*.json"))
+LAWS = {t: {} for t, _, _ in route.REFS.values()}
+for _t, _n, _p in route.REFS.values():
+    LAWS[_t].setdefault(_n, []).append(_p)
+
+
+@pytest.fixture
+def laws(client):
+    """أنظمة تحمل العبارات التي يستند إليها الدليل فقط. تُحذف بعد الاختبار كي لا تدخل في بحث غيره."""
+    ids = {}
+    with db.tx() as c:
+        for title, arts in LAWS.items():
+            d = c.execute("INSERT INTO documents(uid, title, doc_type, issuer, legal_status) VALUES (?,?,'law','اختبار','in_force')", ("svc-" + title, title)).lastrowid
+            v = c.execute("INSERT INTO document_versions(document_id, version_no, full_text, sha256, review_status) VALUES (?,1,'','','approved')", (d,)).lastrowid
+            c.execute("UPDATE documents SET current_version_id=? WHERE id=?", (v, d))
+            for no, phrases in arts.items():
+                c.execute("INSERT INTO articles(version_id, document_id, article_no, label, text, norm_text, position) VALUES (?,?,?,?,?,'',?)", (v, d, no, f"المادة ({no})", "\n".join(phrases), no))
+            ids[title] = (d, v)
+    yield ids
+    with db.tx() as c:
+        for d, v in ids.values():
+            c.execute("DELETE FROM articles WHERE version_id=?", (v,))
+            c.execute("UPDATE documents SET current_version_id=NULL WHERE id=?", (d,))
+            c.execute("DELETE FROM document_versions WHERE id=?", (v,))
+            c.execute("DELETE FROM documents WHERE id=?", (d,))
+
+
+@pytest.fixture(autouse=True)
+def _fixed_day(monkeypatch):
+    monkeypatch.setattr(guide, "today", lambda: date(2026, 12, 30))
+
+
+@pytest.fixture
+def on(monkeypatch):
+    return lambda d: monkeypatch.setattr(guide, "today", lambda: d)
+
+
+def every_path(answers=None):
+    answers = answers or {}
+    nq = route.next_question(answers)
+    if not nq:
+        yield answers
+        return
+    for o in nq["options"]:
+        yield from every_path({**answers, nq["key"]: o["code"]})
+
+
+PATHS = list(every_path())
+
+
+# ------------------------------------------------------------------ المحتوى والمصادر
+@pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)
+def test_every_item_is_verbatim_from_its_source_and_in_its_order(path):
+    service, evidence, _ = guide.read(path)
+    assert guide.problems(service, evidence) == []
+
+
+def test_lawsuit_steps_are_exactly_the_official_ones(client):
+    steps = [s["text"] for s in client.get("/api/services/lawsuit").json()["items"]["step"]]
+    assert steps == ["تسجيل الدخول لبوابة ناجز", "اختيار جميع الخدمات الإلكترونية", "اختيار باقة القضاء", 'الدخول على خدمة "صحيفة الدعوى"', "اختيار تقديم طلب جديد",
+                     "اختيار التصنيف الرئيسي والفرعي ونوع الدعوى والتعهد بإدخال البيانات الصحيحة", "الضغط على أيقونة التالي", "إضافة بيانات المدعين والمدعى عليهم",
+                     "اختيار أحد الخيارات المتاحة لإضافة بيانات أطراف الدعوى", "اختيار نوع طرف الدعوى ثم إكمال تعبئة البيانات المطلوبة",
+                     "تعبئة بيانات موضوع الدعوى المطلوبة -حسب نوع الدعوى-", "إضافة المرفقات المطلوبة -حسب نوع الدعوى- ثم إرسال الطلب"]
+
+
+def test_enforcement_steps_follow_login_then_the_six_screens_then_submit(client):
+    s = client.get("/api/services/enforcement").json()
+    steps = s["items"]["step"]
+    assert [k for k, _ in itertools.groupby(x["stage"] for x in steps)] == ["الدخول إلى الخدمة", "1. نوع الطلب", "2. طالب التنفيذ", "3. المنفذ ضده", "4. مضمون الطلب", "5. مراجعة الطلب", "6. تأكيد الطلب"]
+    assert [x["position"] for x in steps] == list(range(1, len(steps) + 1))
+    assert "تسجيل الدخول" in steps[0]["text"] and "حفظ وإرسال" in steps[-2]["text"] and "رقم الطلب" in steps[-1]["text"]
+
+
+def test_every_shown_item_links_to_an_official_page(client):
+    for s in client.get("/api/services").json():
+        d = client.get(f"/api/services/{s['code']}").json()
+        for i in itertools.chain(*d["items"].values()):
+            assert re.match(r"https://(www\.moj|www\.uqn)\.gov\.sa/", i["source_url"])
+        assert all(i["source_url"].endswith(f"#page={i['page']}") for i in d["items"]["step"])
+        assert d["freshness"]["last_verified_on"] == "2026-12-30"
+
+
+def _broken(change):
+    service, evidence, _ = guide.read(guide.DATA / "lawsuit.json")
+    service = copy.deepcopy(service)
+    change(service)
+    return guide.problems(service, evidence)
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda s: s["items"].append({"kind": "document", "text": "صورة من عقد الزواج", "source": "page"}), "غير موجود في مصدره"),
+    (lambda s: s["items"].append({"kind": "fee", "text": "100 ريال", "source": "page"}), "غير موجود في مصدره"),
+    (lambda s: s["items"].append({"kind": "duration", "text": "7 أيام", "source": "page"}), "غير موجود في مصدره"),
+    (lambda s: s["items"].append({"kind": "condition", "text": "العنوان الوطني.", "source": None}), "بلا مصدر"),
+    (lambda s: s["items"].append({"kind": "condition", "text": " ", "source": "page"}), "غير موجود في مصدره"),
+    (lambda s: s["items"].insert(1, s["items"].pop(5)), "بغير ترتيب المصدر"),
+    (lambda s: s["items"][1].update(page=7), "غير موجود في مصدره"),
+    (lambda s: s["items"][1].pop("page"), "بلا رقم صفحة"),
+    (lambda s: s["sources"][0].update(url="https://www.moj.gov.sa.example.com/x"), "ليس موقعاً رسمياً"),
+    (lambda s: s["sources"][0].update(captured_on="2999-01-01"), "في المستقبل"),
+    (lambda s: s.update(service_url="http://najiz.sa/x"), "ليس على موقع رسمي"),
+])
+def test_invented_or_misordered_content_is_refused(change, reason):
+    assert any(reason in p for p in _broken(change))
+
+
+def test_bad_service_is_left_out_without_stopping_the_platform(client, tmp_path):
+    (tmp_path / "evidence").mkdir()
+    for f in guide.DATA.glob("evidence/*"):
+        (tmp_path / "evidence" / f.name).write_bytes(f.read_bytes())
+    (tmp_path / "enforcement.json").write_bytes((guide.DATA / "enforcement.json").read_bytes())
+    bad = json.loads((guide.DATA / "lawsuit.json").read_text(encoding="utf-8"))
+    bad["items"].append({"kind": "fee", "text": "رسم مخترع", "source": "page"})
+    (tmp_path / "lawsuit.json").write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+    try:
+        guide.load(tmp_path)
+        assert [s["code"] for s in client.get("/api/services").json()] == ["enforcement"]
+        assert client.get("/api/services/lawsuit").status_code == 404
+    finally:
+        assert guide.load() == ["lawsuit"]
+    assert guide.load() == []  # لا إعادة تحميل بلا تغيير
+
+
+# ------------------------------------------------------------------ الحداثة
+def test_after_90_days_steps_are_not_called_current(client, on):
+    first = date(2026, 12, 30)
+    on(first + timedelta(days=90))
+    assert client.get("/api/services/lawsuit").json()["freshness"]["current"]
+    on(first + timedelta(days=91))
+    f = client.get("/api/services/lawsuit").json()["freshness"]
+    assert (f["state"], f["current"], f["last_verified_on"]) == ("stale", False, "2026-12-30") and "90" in f["message"]
+
+
+def test_staff_record_a_check_and_a_changed_service_hides_its_old_steps(client, user):
+    h, url = admin_headers(client), "/api/admin/services/lawsuit/check"
+    assert client.post(url, json={"status": "changed", "note": "تجربة"}, headers=user[0]).status_code == 403
+    assert client.post(url, json={"status": "changed", "note": "تجربة"}).status_code == 401
+    try:
+        client.post(url, json={"status": "unreachable", "note": "الموقع لا يفتح"}, headers=h)
+        d = client.get("/api/services/lawsuit").json()
+        assert not d["freshness"]["current"] and d["items"]["step"]
+        client.post(url, json={"status": "changed", "note": "تغير اسم الباقة"}, headers=h)
+        d = client.get("/api/services/lawsuit").json()
+        assert d["items"]["step"] == [] and d["items"]["fee"] == [] and d["service_url"].startswith("https://najiz.sa/")
+        guide.load()  # إعادة التشغيل لا تمحو ما سجله الموظف
+        assert guide.freshness("lawsuit")["state"] == "changed"
+        assert client.post(url, json={"status": "verified", "note": "طابقت الصفحة"}, headers=h).json()["current"]
+    finally:
+        with db.tx() as c:
+            c.execute("DELETE FROM service_checks WHERE actor_id IS NOT NULL")
+    assert db.q1("SELECT 1 FROM audit_log WHERE action='service.check' AND target='service:lawsuit'")
+
+
+# ------------------------------------------------------------------ الأسئلة والمسار
+def test_never_more_than_five_questions_each_with_dont_know():
+    assert max(len(p) for p in PATHS) == 5
+    for key in route.QUESTIONS:
+        assert route.options(key)[-1] == {"code": "unknown", "label": "لا أعرف"}
+
+
+def decide(*codes):
+    a = {}
+    for code in codes:
+        nq = route.next_question(a)
+        assert code in {o["code"] for o in nq["options"]}, (nq["key"], code)
+        a[nq["key"]] = code
+    assert route.next_question(a) is None
+    return route.decide(a)
+
+
+@pytest.mark.parametrize("codes, outcome, court, service", [
+    (("judgment", "yes", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
+    (("cheque", "yes", "company"), "enforcement", "محكمة التنفيذ", "enforcement"),
+    (("note_registered", "unknown", "unknown"), "enforcement", "محكمة التنفيذ", "enforcement"),
+    (("note_old", "yes", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
+    (("note_new", "yes", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
+    (("ordinary", "yes", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
+    (("none", "yes", "deceased", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
+    (("ordinary", "yes", "company", "traders"), "lawsuit", "المحكمة التجارية", "lawsuit"),
+    (("ordinary", "yes", "company", "vs_trader", "yes"), "lawsuit", "المحكمة التجارية", "lawsuit"),
+    (("ordinary", "yes", "company", "vs_trader", "no"), "lawsuit", "المحكمة العامة", "lawsuit"),
+    (("ordinary", "yes", "company", "vs_trader", "unknown"), "lawsuit", None, "lawsuit"),
+    (("ordinary", "yes", "person", "trader_vs_person"), "lawsuit", "المحكمة العامة", "lawsuit"),
+    (("ordinary", "yes", "person", "unknown"), "lawsuit", None, "lawsuit"),
+    (("ordinary", "yes", "company", "wage"), "outside", "المحكمة العمالية", None),
+    (("ordinary", "yes", "company", "bank"), "outside", None, None),
+    (("ordinary", "yes", "person", "rent"), "outside", "المحكمة العامة عند رفع دعوى", None),
+    (("ordinary", "no"), "not_due", None, None),
+    (("cheque", "no"), "not_due", None, None),
+    (("cheque", "old"), "blocked", None, None),
+    (("ordinary", "old", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
+    (("judgment", "yes", "government"), "outside", "المحكمة الإدارية (ديوان المظالم) إن كان المبلغ عن عقد مع الجهة", None),
+    (("unknown",), "undetermined", None, None),
+])
+def test_money_claims_do_not_all_take_the_same_path(laws, codes, outcome, court, service):
+    r = decide(*codes)
+    assert (r["outcome"], r["court"], r["service"] and r["service"]["code"]) == (outcome, court, service)
+
+
+def test_every_path_is_fully_grounded(laws):
+    for answers in PATHS:
+        r = route.decide(answers)
+        assert r["outcome"] != "unverified_basis" and not any("سقطت" in g for g in r["gaps"]), answers
+        assert all(p["refs"] and all(x["quote"] and x["title"] for x in p["refs"]) for p in r["points"])
+        assert r["points"] or r["gaps"]
+
+
+def test_no_route_without_its_legal_basis(laws):
+    title, (doc, version) = route.ENF, laws[route.ENF]
+    with db.tx() as c:
+        c.execute("UPDATE documents SET legal_status='repealed' WHERE id=?", (doc,))
+    r = decide("cheque", "yes", "person")
+    assert r["outcome"] == "unverified_basis" and r["service"] is None and r["court"] is None and r["points"] == []
+    with db.tx() as c:
+        c.execute("UPDATE documents SET legal_status='in_force' WHERE id=?", (doc,))
+        c.execute("UPDATE articles SET text='نص آخر' WHERE version_id=? AND article_no=18", (version,))
+    r = decide("cheque", "yes", "person")
+    assert r["outcome"] == "enforcement" and any("سقطت" in g for g in r["gaps"])
+    assert not any("بدأت إجراءات التنفيذ الجبري" in p["text"] for p in r["points"])
+
+
+def test_unsettled_law_is_shown_with_a_warning(laws):
+    with db.tx() as c:
+        c.execute("UPDATE documents SET legal_status='unverified' WHERE id=?", (laws[route.ENF_REG][0],))
+    ref = next(p for p in decide("cheque", "yes", "company")["points"] if "أخطرها" in p["text"])["refs"][0]
+    assert "غير" in ref["warning"] or "لم" in ref["warning"]
+
+
+def test_old_paper_note_exception_ends(laws, on):
+    on(route.OLD_NOTES_SAFE_UNTIL)
+    assert decide("note_old", "yes", "person")["outcome"] == "enforcement"
+    on(route.OLD_NOTES_SAFE_UNTIL + timedelta(days=1))
+    r = decide("note_old", "yes", "person")
+    assert r["outcome"] == "undetermined" and r["service"] is None
+    assert decide("note_registered", "yes", "person")["outcome"] == "enforcement"
+
+
+def test_service_fee_is_not_confused_with_judicial_costs(laws):
+    for r in (decide("cheque", "yes", "person"), decide("ordinary", "yes", "person", "personal")):
+        assert [f["text"] for f in r["service"]["items"]["fee"]] == ["مجانية"]
+        assert any("التكاليف القضائية شيء آخر" in p["text"] for p in r["points"])
+
+
+@pytest.mark.parametrize("text, topic", [
+    ("سلفت صديقي 50 ألف ريال وما رجعها لي", "money_claim"), ("عندي شيك بدون رصيد", "money_claim"), ("ورّدت بضاعة وما سددوا الفاتورة", "money_claim"),
+    ("لا أعرف كيفية التقديم على الدعوة", "lawsuit"), ("أبغى أرفع دعوى", "lawsuit"), ("كيف أقدم طلب تنفيذ حكم حضانة", "enforcement"),
+    ("أبغى أجدد رخصة القيادة", None), ("نصب علي واحد وأخذ فلوسي", None), ("المؤجر يبي يطلعني من الشقة", None), ("", None),
+])
+def test_understands_the_request_or_says_it_has_no_guide(client, laws, text, topic):
+    r = client.post("/api/services/ask", json={"text": text}).json()
+    assert r["topic"] == topic
+    if topic is None:
+        assert r["message"] == route.NO_GUIDE and r["result"] is None and r["question"] is None
+    elif topic == "lawsuit":
+        assert r["result"]["service"]["code"] == "lawsuit" and r["result"]["court"] is None
+
+
+def test_answers_out_of_order_or_unknown_are_ignored():
+    assert route.clean({"amount": "yes", "instrument": "cheque", "origin": "bank", "due": "ربما"}) == {"instrument": "cheque"}
+
+
+# ------------------------------------------------------------------ القضية والعزل
+def test_case_procedure_is_private_separate_from_analysis_and_deleted_with_the_case(client, laws):
+    (a, _), (b, _) = make_user(client, plan="pro"), make_user(client, plan="pro")
+    cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
+    before = analyze(client, a, cid)
+    url = f"/api/cases/{cid}/procedure"
+    assert client.get(url, headers=a).json()["question"]["key"] == "instrument"
+    answers = {"instrument": "ordinary", "due": "yes", "debtor": "person", "origin": "personal"}
+    assert client.put(url, json={"answers": answers}, headers=a).json()["result"]["outcome"] == "lawsuit"
+    assert client.get(url, headers=a).json()["answers"] == answers
+    assert client.get(url, headers=b).status_code == 404 and client.put(url, json={"answers": {}}, headers=b).status_code == 404 and client.get(url).status_code == 401
+    assert client.put(url, json={"answers": {"instrument": "مخترع"}}, headers=a).status_code == 400
+    after, case = analyze(client, a, cid), client.get(f"/api/cases/{cid}", headers=a).json()
+    drop = ("analysis_id", "generated_at", "created_at")
+    assert {k: v for k, v in before.items() if k not in drop} == {k: v for k, v in after.items() if k not in drop}
+    assert "najiz.sa" not in json.dumps(after, ensure_ascii=False) and not {"instrument", "origin"} & {x["question_key"] for x in case["answers"]}
+    assert client.delete(f"/api/cases/{cid}", headers=a).status_code == 200
+    assert db.q1("SELECT 1 FROM case_procedures WHERE case_id=?", (cid,)) is None
+
+
+def test_the_guide_never_touches_the_legal_library(client):
+    def snap():
+        return [tuple(r) for r in db.q("SELECT id, legal_status, current_version_id FROM documents")], db.q1("SELECT COUNT(*), TOTAL(LENGTH(text)) FROM articles")[:]
+    before = snap()
+    with db.tx() as c:
+        c.execute("UPDATE services SET content_sha=''")
+    assert guide.load() == ["enforcement", "lawsuit"]
+    assert snap() == before
+
+
+def test_public_consultation_stores_nothing(client):
+    text = "سلفت شخصاً مبلغاً فريداً زعفران"
+    client.post("/api/services/ask", json={"text": text})
+    dump = "\n".join(db.get_conn().iterdump())
+    assert "زعفران" not in dump

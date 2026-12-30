@@ -25,7 +25,7 @@ jobs:
       - name: فحص ترجمة Python
         run: python -m compileall -q app scripts tests
       - name: فحص صياغة JavaScript
-        run: node --check static/app.js
+        run: node --check static/app.js && node --check static/services.js
       - name: الاختبارات
         run: python -m pytest -q -rs
       - name: مجموعة التقييم القانونية (هيكلية)

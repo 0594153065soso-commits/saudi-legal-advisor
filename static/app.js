@@ -87,7 +87,7 @@ function logout(redirect = true) {
 // ------------------------------------------------------------------ التنقل
 function buildNav() {
   const nav = document.getElementById("nav");
-  const links = [["#/", "الرئيسية"], ["#/new", "اشرح مشكلتك"], ["#/library", "المكتبة"], ["#/judgments", "الأحكام"], ["#/search", "بحث متقدم"]];
+  const links = [["#/", "الرئيسية"], ["#/new", "اشرح مشكلتك"], ["#/services", "دليل الخدمات"], ["#/library", "المكتبة"], ["#/judgments", "الأحكام"], ["#/search", "بحث متقدم"]];
   if (state.me) {
     if (can("case.own")) links.push(["#/dashboard", "لوحتي"], ["#/cases", "قضاياي"], ["#/reports", "التقارير"]);
     links.push(["#/alerts", "التنبيهات"]);
@@ -130,7 +130,7 @@ function pageHome() {
     h("section", { class: "hero" },
       h("h1", {}, "اشرح مشكلتك القانونية بلغتك، واحصل على معلومات موثقة بمصادرها"),
       h("p", { class: "lead" }, "لا تحتاج أن تعرف اسم القضية أو النظام. صف ما حدث، وسنطرح عليك أسئلة قصيرة واحداً تلو الآخر، ثم نعرض لك النصوص النظامية المعتمدة ذات الصلة مع مصدر كل معلومة."),
-      h("div", { class: "row" }, h("a", { class: "btn big", href: "#/new" }, "اشرح مشكلتك"), h("a", { class: "btn secondary", href: "#/library" }, "تصفح المكتبة")),
+      h("div", { class: "row" }, h("a", { class: "btn big", href: "#/new" }, "اشرح مشكلتك"), h("a", { class: "btn secondary", href: "#/services" }, "كيف أقدّم الطلب؟"), h("a", { class: "btn secondary", href: "#/library" }, "تصفح المكتبة")),
     ),
     h("div", { class: "grid" },
       h("div", { class: "card" }, h("h3", {}, "كيف تعمل المنصة؟"),
@@ -362,7 +362,7 @@ async function pageCase(id) {
     h("div", { class: "card" }, h("h3", {}, "وصفك"), h("p", {}, c.description),
       h("p", { class: "small" }, "المجال المحتمل: ", doms.length ? doms.join("، ") : "لم يتحدد بعد", c.chosen_domain ? " (اخترته بنفسك)" : " (تحديد آلي أولي)")),
     c.role_options && c.role_options.length && c.user_role ? roleCard(c) : null,
-    qBox, filesBox, analyzeBox,
+    qBox, filesBox, analyzeBox, procedureCard(id),
     h("details", { class: "card" }, h("summary", {}, "سجل أحداث القضية"), h("ul", {}, c.events.map((ev) => h("li", { class: "small" }, fmtDate(ev.created_at), " — ", ev.note)))),
     h("button", { class: "btn ghost no-print", onclick: async () => { if (confirm("حذف القضية وكل ما يتعلق بها نهائياً؟")) { await api(`/cases/${id}`, { method: "DELETE" }); location.hash = "#/cases"; } } }, "حذف القضية"),
   );
@@ -1038,7 +1038,7 @@ async function router() {
   const routes = {
     "": pageHome, login: () => pageLogin(false), register: () => pageLogin(true), dashboard: pageDashboard, new: pageNew,
     case: () => pageCase(parts[1]), analysis: () => pageAnalysis(parts[1]), shared: () => pageShared(parts[1]), cases: pageCases, reports: pageReports,
-    library: pageLibrary, search: pageSearch, doc: () => pageDoc(parts[1], params), judgments: pageJudgments, judgment: () => pageJudgment(parts[1]),
+    library: pageLibrary, services: () => pageServices(parts[1]), search: pageSearch, doc: () => pageDoc(parts[1], params), judgments: pageJudgments, judgment: () => pageJudgment(parts[1]),
     compare: pageCompare, alerts: pageAlerts, plans: pagePlans, help: () => pageHelp(parts[1]), settings: pageSettings, admin: () => pageAdmin(parts[1]),
   };
   const fn = routes[parts[0] || ""];

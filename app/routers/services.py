@@ -1,0 +1,80 @@
+"""واجهة دليل الخدمات والإجراءات. الاستشارة العامة لا تُحفظ، وإجابات القضية تُحفظ منفصلة عن أسئلة التحليل القانوني."""
+import json
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from .. import arabic, services_guide, services_route
+from ..db import q1, tx
+from ..security import audit, current_user, rate_limit, require
+from .common import own_case
+
+router = APIRouter(prefix="/api", tags=["دليل الخدمات والإجراءات"], dependencies=[Depends(rate_limit)])
+
+
+@router.get("/services")
+def services():
+    return services_guide.listing()
+
+
+@router.get("/services/{code}")
+def service(code: str):
+    s = services_guide.detail(code)
+    if not s:
+        raise HTTPException(404, "الخدمة غير موجودة في الدليل")
+    return s
+
+
+class AskIn(BaseModel):
+    text: str = Field(default="", max_length=8000)
+    answers: dict[str, str] = Field(default_factory=dict, max_length=10)
+    topic: Literal["money_claim"] | None = None
+
+
+@router.post("/services/ask")
+def ask(body: AskIn):
+    return services_route.ask(body.text, body.answers, body.topic)
+
+
+class ProcedureIn(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict, max_length=10)
+
+
+def _procedure(case: dict, answers: dict) -> dict:
+    # من بدأ الإجابة اختار المطالبة المالية ولو لم يفهمها النص
+    return services_route.ask(case["description"], answers, "money_claim" if answers else None)
+
+
+@router.get("/cases/{case_id}/procedure")
+def case_procedure(case_id: int, user=Depends(current_user)):
+    case = own_case(case_id, user)
+    row = q1("SELECT answers_json FROM case_procedures WHERE case_id=?", (case_id,))
+    return _procedure(case, json.loads(row["answers_json"]) if row else {})
+
+
+@router.put("/cases/{case_id}/procedure")
+def save_procedure(case_id: int, body: ProcedureIn, user=Depends(current_user)):
+    case = own_case(case_id, user)
+    answers = services_route.clean(body.answers)
+    if answers != body.answers:
+        raise HTTPException(400, "إجابة غير معروفة أو بغير ترتيب الأسئلة")
+    with tx() as c:
+        c.execute("""INSERT INTO case_procedures(case_id, answers_json) VALUES (?,?)
+                     ON CONFLICT(case_id) DO UPDATE SET answers_json=excluded.answers_json, updated_at=datetime('now')""", (case_id, json.dumps(answers)))
+    return _procedure(case, answers)
+
+
+class CheckIn(BaseModel):
+    status: Literal["verified", "changed", "unreachable"]
+    note: str = Field(min_length=3, max_length=300)
+
+
+@router.post("/admin/services/{code}/check")
+def check(code: str, body: CheckIn, user=Depends(require("sources.manage"))):
+    """يسجل نتيجة مراجعة الخدمة على مصدرها اليوم. لا يعدل خطواتها."""
+    if not q1("SELECT 1 FROM services WHERE code=?", (code,)):
+        raise HTTPException(404, "الخدمة غير موجودة في الدليل")
+    out = services_guide.record_check(code, body.status, arabic.mask_pii(body.note), user["id"])
+    audit(user["id"], "service.check", f"service:{code}", f"{body.status}: {body.note}")
+    return out

@@ -47,6 +47,7 @@ uvicorn app.main:app --reload --port 8000
 البحث بالعامية السعودية محلي ومجاني: [docs/22-local-search.md](docs/22-local-search.md)، وترتيب المواد: [docs/23-article-ranking.md](docs/23-article-ranking.md).
 الملفات الرسمية المصورة وكيف قُرئت: [docs/24-scanned-documents.md](docs/24-scanned-documents.md).
 تحسين البحث المحلي وأرقامه قبل وبعد: [docs/25-search-stage1.md](docs/25-search-stage1.md).
+دليل الخدمات والإجراءات: [docs/28-services-guide.md](docs/28-services-guide.md).
 [الدفعة الأولى من المواد المعدلة (للمراجعة)](docs/26-amended-batch1.md) و[سجل الإصدارات](docs/releases.md)
 
 ## البنية

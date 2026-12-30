@@ -123,3 +123,14 @@ th { color: var(--muted); font-weight: 600; }
 .amended-cols > div { background: var(--surface-2); border-radius: var(--radius); padding: 10px 14px; min-width: 0; }
 .amended-cols p { white-space: pre-line; overflow-wrap: anywhere; }
 @media (max-width: 700px) { .amended-cols { grid-template-columns: 1fr; } }
+/* دليل الخدمات والإجراءات */
+.procedure { border-inline-start: 4px solid var(--accent); }
+.svc-options { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.svc-options .btn { justify-content: flex-start; text-align: start; font-weight: 500; }
+.svc-steps { list-style: none; padding: 0; margin: 0; counter-reset: st var(--from, 0); }
+.svc-steps li { counter-increment: st; position: relative; padding-inline-start: 42px; margin: 10px 0; }
+.svc-steps li::before { content: counter(st); position: absolute; inset-inline-start: 0; top: 2px; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-2); display: grid; place-items: center; font-weight: 700; color: var(--primary); }
+.stage h4, .service h4 { margin: 16px 0 4px; color: var(--muted); }
+.service details, .point details { margin: 8px 0; }
+.service summary, .point summary { cursor: pointer; }
+.point { border-bottom: 1px solid var(--line); padding: 6px 0; }
