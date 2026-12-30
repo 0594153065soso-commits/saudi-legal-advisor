@@ -72,6 +72,10 @@ class Settings:
     # تظهر في الشروط والخصوصية والتذييل: من يشغّل المنصة وكيف يُراسل. فارغة = يظهر أنها غير محددة ويمنعها فحص الجاهزية
     operator_name: str = field(default_factory=lambda: (_env("OPERATOR_NAME") or "").strip())
     support_email: str = field(default_factory=lambda: (_env("SUPPORT_EMAIL") or "").strip())
+    # التجربة المحدودة: التسجيل برمز دعوة وحتى عدد محدد، ويظهر للمستخدم تقييم النتائج. بلا رمز مضبوط يبقى التسجيل مغلقاً
+    pilot_mode: bool = field(default_factory=lambda: _env("PILOT_MODE", "false").lower() == "true")
+    pilot_invite_code: str = field(default_factory=lambda: (_env("PILOT_INVITE_CODE") or "").strip())
+    pilot_max_users: int = field(default_factory=lambda: int(_env("PILOT_MAX_USERS", "20")))
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):

@@ -82,6 +82,8 @@
 | POST | `/api/admin/domains` | الإدارة |
 | POST | `/api/admin/users/{uid}/reset-password` | الإدارة |
 | GET | `/api/admin/readiness` | الإدارة |
+| POST | `/api/feedback/preview`، `/api/feedback` | مستخدم مسجل، و`PILOT_MODE` مفعّل |
+| GET, DELETE | `/api/admin/pilot`، `/api/admin/pilot.csv`، `/api/admin/pilot/{id}` | الإدارة |
 | GET | `/api/admin/library-status` | الإدارة |
 | GET | `/api/admin/llm-usage` | الإدارة |
 | GET | `/api/admin/explanations` | الإدارة |

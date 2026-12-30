@@ -16,6 +16,9 @@ CHANGES = {"text": ("عُدلت هذه المادة", "ستُعدل هذه ال�
            "grace": ("صدر قرار يمدد مهلة تخص هذه المادة", "صدر قرار يمدد مهلة تخص هذه المادة"),
            "replaced": ("حل نص جديد محل هذه الوثيقة", "سيحل نص جديد محل هذه الوثيقة")}
 
+# تاريخ محسوب من مدة يذكرها النص، ولم يوجد مصدر رسمي يثبته (start_source فارغ): لا يُقال إن العمل به بدأ أو لم يبدأ
+UNVERIFIED = {"replaced": "صدر نص جديد يحل محل هذه الوثيقة", "removed": "صدر نص يلغي هذه المادة"}
+
 
 def load() -> list[dict]:
     return json.loads((Path(__file__).parent / "adoptions" / "newer.json").read_text(encoding="utf-8"))["entries"]
@@ -33,9 +36,13 @@ def _merged(entry: dict, text: str) -> bool:
 
 
 def _view(entry: dict) -> dict:
-    started = not entry["effective_on"] or entry["effective_on"] <= library.now_iso()[:10]
+    if entry.get("start_source", "") is None:
+        started, what = None, UNVERIFIED[entry["change"]]
+    else:
+        started = not entry["effective_on"] or entry["effective_on"] <= library.now_iso()[:10]
+        what = CHANGES[entry["change"]][not started]
     return {**{k: entry[k] for k in ("change", "label", "new_text", "instrument", "published", "effective_on", "source")},
-            "what": CHANGES[entry["change"]][not started], "started": started, "also": []}
+            "what": what, "started": started, "also": []}
 
 
 def of(url: str | None, label: str, text: str) -> dict | None:
@@ -55,10 +62,12 @@ def of_document(url: str | None, articles: list[dict]) -> dict:
 
 
 def notice(cited: list[dict]) -> str | None:
-    now, later = set(), set()
+    now, later, unsure = set(), set(), set()
     for c in cited:
         n = c.get("newer")
-        if n and n["change"] == "replaced" and not n["started"]:
+        if n and n["started"] is None:
+            unsure.add(f"{c['document_title']}{'' if n['change'] == 'replaced' else ' (' + c['article_label'] + ')'} (قرابة {n['effective_on']})")
+        elif n and n["change"] == "replaced" and not n["started"]:
             later.add(f"{c['document_title']} (قرابة {n['effective_on']})")
         elif n:
             now.add(c["document_title"] if n["change"] == "replaced" else f"{c['document_title']} ({c['article_label']})")
@@ -68,4 +77,7 @@ def notice(cited: list[dict]) -> str | None:
                    + ". التفصيل والرابط الرسمي بجانب كل مادة، فاقرأه قبل أن تبني على النص المعروض.")
     if later:
         out.append("سيحل نص جديد منشور محل: " + "، ".join(sorted(later)) + ". النص المعروض هو المعمول به حتى ذلك الموعد.")
+    if unsure:
+        out.append("صدر نص رسمي جديد يحل محل أو يلغي: " + "، ".join(sorted(unsure)) + ". التاريخ محسوب من المدة التي يذكرها، ولم نتحقق منه في "
+                   "مصدر رسمي، فتأكد من بدء العمل بالجديد قبل أن تبني على النص المعروض.")
     return " ".join(out) or None

@@ -136,16 +136,19 @@ def test_second_batch_waits_for_the_owner_and_copies_the_register():
     assert {s["url"]: s["on"] for s in b["swaps"]} == whole
     urls = {t["official_url"] for t in legal_registry.TARGETS}
     assert all(u in urls for s in b["swaps"] for u in s["by_urls"])
-    # قبل موافقة المالك لا يخرج نظام من الإجابات ولا يدخلها بديله
-    on = b["approved_on"] is not None
-    assert all((s["url"] in legal_registry.REPLACED_FROM) is on for s in b["swaps"])
+    # لا يخرج نظام من الإجابات ولا يدخلها بديله قبل إثبات تاريخ نفاذ البديل من مصدر رسمي
+    assert all(s["start_source"] is None for s in b["swaps"])
+    assert not any(s["url"] in legal_registry.REPLACED_FROM for s in b["swaps"])
+    assert not any(u in legal_registry.GAZETTE_WITH_WARNING or u in legal_registry.GAZETTE_STARTS for s in b["swaps"] for u in s["by_urls"])
 
 
-def test_swaps_take_effect_only_when_approved():
-    s = {"url": "old", "on": "2027-01-02", "by_urls": ["new"], "proof": "دليل"}
+def test_swaps_take_effect_only_when_approved_and_officially_dated():
+    s = {"url": "old", "on": "2027-01-02", "by_urls": ["new"], "proof": "دليل", "start_source": "https://www.uqn.gov.sa/x"}
     out, starts, warned = {}, {}, set()
     legal_registry.apply_swaps({"approved_on": None, "swaps": [s]}, out, starts, warned)
     assert not out and not starts and not warned
+    legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [{**s, "start_source": None}]}, out, starts, warned)
+    assert not out and not starts and not warned  # التاريخ محسوب لا مثبت
     legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [s]}, out, starts, warned)
     assert out == {"old": "2027-01-02"} and starts == {"new": ("2027-01-02", "دليل")} and warned == {"new"}
 

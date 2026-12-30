@@ -1,3 +1,4 @@
+import hmac
 import json
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,6 +20,7 @@ class RegisterIn(BaseModel):
     password: str = Field(min_length=1, max_length=200)
     display_name: str = Field(min_length=2, max_length=80)
     accept_terms: bool
+    invite_code: str = Field(default="", max_length=100)
 
 
 class LoginIn(BaseModel):
@@ -42,6 +44,11 @@ def register(body: RegisterIn):
         raise HTTPException(400, "البريد الإلكتروني غير صالح")
     if err := validate_password_strength(body.password):
         raise HTTPException(400, err)
+    if settings.pilot_mode:
+        if not settings.pilot_invite_code or not hmac.compare_digest(body.invite_code.strip().encode(), settings.pilot_invite_code.encode()):
+            raise HTTPException(403, "التسجيل في التجربة المحدودة برمز دعوة صحيح")
+        if q1("SELECT COUNT(*) n FROM users WHERE role='individual'")["n"] >= settings.pilot_max_users:
+            raise HTTPException(403, "اكتمل عدد المشاركين في التجربة المحدودة")
     if q1("SELECT 1 FROM users WHERE email=?", (email,)):
         raise HTTPException(409, "هذا البريد مسجل مسبقاً")
     with tx() as c:

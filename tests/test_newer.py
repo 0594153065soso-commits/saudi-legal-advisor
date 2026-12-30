@@ -72,6 +72,20 @@ def test_two_amendments_of_one_article_are_both_shown(known, doc):
     assert n["new_text"] == NEW and [x["new_text"] for x in n["also"]] == ["فقرة أسبق."]
 
 
+def test_a_computed_start_date_is_never_stated_as_a_fact(known, doc):
+    for day in ("2999-01-01", "2026-12-10"):  # قبل التاريخ المحسوب وبعده
+        known(entry(label=None, change="replaced", effective_on=day, start_source=None))
+        n = newer.of(URL, "المادة (1)", "نص")
+        assert n["started"] is None and n["what"].startswith("صدر نص")
+        text = newer.notice([{"document_title": LAW, "article_label": "المادة (1)", "newer": n}])
+        assert day in text and "لم نتحقق" in text and "المعمول به" not in text
+
+
+def test_the_shipped_replacements_are_all_marked_unverified():
+    ahead = [e for e in newer.load() if e["effective_on"] and e["effective_on"] != e["published"]]
+    assert len(ahead) == 10 and all("start_source" in e and e["start_source"] is None for e in ahead)
+
+
 def test_a_law_to_be_replaced_later_is_announced_with_its_date(known, doc):
     known(entry(label=None, change="replaced", effective_on="2999-01-01"))
     n = newer.of(URL, "المادة (1)", "نص")

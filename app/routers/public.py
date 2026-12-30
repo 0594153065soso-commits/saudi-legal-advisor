@@ -20,6 +20,7 @@ def meta():
         "strict_sources": settings.strict_sources,
         "operator": {"name": settings.operator_name, "support_email": settings.support_email},
         "terms_version": TERMS_VERSION,
+        "pilot": settings.pilot_mode,
         "file_retention_days": settings.file_retention_days,
         "official_documents": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=0 AND current_version_id IS NOT NULL AND org_id IS NULL")["n"],
     }

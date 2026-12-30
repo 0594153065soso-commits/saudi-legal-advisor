@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__, analysis, db, files, seed
 from .config import settings
-from .routers import admin, auth, cases, public
+from .routers import admin, auth, cases, pilot, public
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 log = logging.getLogger("sla")
@@ -125,6 +125,7 @@ app.include_router(auth.router)
 app.include_router(public.router)
 app.include_router(cases.router)
 app.include_router(admin.router)
+app.include_router(pilot.router)
 
 
 @app.get("/api/health")
