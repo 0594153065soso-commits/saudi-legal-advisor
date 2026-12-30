@@ -1,0 +1,159 @@
+{
+ "code": "bankruptcy",
+ "title": "تقديم طلب الإفلاس",
+ "authority": "وزارة العدل",
+ "platform": "ناجز",
+ "service_url": "https://new.najiz.sa/applications/lawsuit/bankruptcy",
+ "notes": [
+  "الصفحة لا تشرح أنواع طلبات الإفلاس ولا مستندات كل نوع."
+ ],
+ "sources": [
+  {
+   "key": "page",
+   "title": "صفحة خدمة «تقديم طلب الإفلاس» — وزارة العدل",
+   "url": "https://www.moj.gov.sa/ar/eServices/Pages/62289ee9-da7a-4839-b1de-194947b1056b.aspx",
+   "kind": "page",
+   "published": "آخر تعديل: 8 جمادى الثانية 1448",
+   "captured_on": "2026-12-30",
+   "method": "نُسخ النص من الصفحة، وطوبقت بصمته",
+   "evidence": "bankruptcy-page.txt"
+  }
+ ],
+ "items": [
+  {
+   "kind": "about",
+   "text": "خدمة الكترونية تتيح للمستفيد تقديم طلب إفلاس",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تسجيل الدخول على منصة ناجز بحساب النفاذ الوطني",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار جميع الخدمات الإلكترونية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار باقة \"القضاء\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الدخول لخدمة \"تقديم طلب إفلاس\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الضغط على أيقونة \"طلب جديد\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار \"نوع مقدم الطلب\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار نوع الطلب مقدم \"بالنيابة عن\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار \"نوع الطلب\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إضافة \"سبب تقديم الطلب\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تحديد \"المحكمة\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "الموافقة على \"التعهد\"",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "استكمال \"بيانات الطلب\" المطلوبة وفق نوع طلب الإفلاس",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إرفاق المستندات الداعمة المطلوبة بحسب نوع طلب الإفلاس",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إرسال الطلب",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "بعد الإرسال",
+   "text": "متابعة حالة الطلب عبر الدخول لمنصة ناجز بالنفاذ الوطني",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "وجود هوية وطنية أو إقامة نظامية",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "وكالة سارية المفعول تتضمن بند المرافعة في حال كان مقدم الطلب وكيلاً عن المستفيد",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "صك ولاية ساري المفعول في حال كان مقدم الطلب ولياً على المستفيد",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "العنوان الوطني",
+   "source": "page"
+  },
+  {
+   "kind": "document",
+   "text": "قد يلزم تقديم مستندات داعمة",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "منصة ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "duration",
+   "text": "فورية",
+   "source": "page"
+  },
+  {
+   "kind": "fee",
+   "text": "مجانية",
+   "source": "page"
+  }
+ ]
+}

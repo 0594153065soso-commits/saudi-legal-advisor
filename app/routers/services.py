@@ -18,6 +18,12 @@ def services():
     return services_guide.listing()
 
 
+@router.get("/services/undocumented")
+def undocumented():
+    """ما لم نوثقه، مع جهته الرسمية. لا خطوات فيه."""
+    return services_route.undocumented()
+
+
 @router.get("/services/{code}")
 def service(code: str):
     s = services_guide.detail(code)

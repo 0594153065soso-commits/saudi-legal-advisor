@@ -25,6 +25,19 @@ QUESTIONS = {
     "side": {
         "question": "المبلغ أو الحق لك أم عليك؟", "why": "خطوات من يطالب بحقه غير خطوات من يُطلب منه السداد، فلا نعرض خطوات قبل أن نعرف.",
         "options": [("mine", "لي: أريد أن يصلني"), ("against", "عليّ: يُطلب مني سداده، أو أنا كفيل فيه")]},
+    "received": {
+        "question": "ما الذي وصلك حتى الآن؟", "why": "الرد على دعوى غير الرد على طلب تنفيذ، ولكل منهما خدمة ومهلة.",
+        "options": [("notice", "رسالة أو إخطار بمطالبة، ولا أعلم بدعوى"), ("lawsuit", "دعوى مرفوعة عليّ، أو حكم صدر فيها"), ("enforcement", "طلب تنفيذ أو أمر من محكمة التنفيذ"),
+                    ("nothing", "لم يصلني شيء رسمي")]},
+    "session": {
+        "question": "أين وصلت الدعوى؟", "why": "مذكرة الدفاع الأولى تُقدَّم قبل الجلسة الأولى، والاعتراض لا يكون إلا بعد الحكم.",
+        "options": [("before", "لم تُعقد الجلسة الأولى بعد"), ("after", "عُقدت الجلسة الأولى ولم يصدر حكم"), ("judged", "صدر فيها حكم")]},
+    "need": {
+        "question": "ما وضعك من المبلغ المطلوب تنفيذه؟", "why": "لكل حالة طلب مختلف.",
+        "options": [("paid", "سددته أو سددت بعضه خارج المحكمة"), ("time", "أريد مهلة للسداد"), ("cannot", "لا أستطيع السداد"), ("dispute", "لا أقرّ به، أو أرى أن السند غير صحيح")]},
+    "trade": {
+        "question": "هل تمارس عملاً تجارياً أو مهنياً أو بقصد الربح؟", "why": "نظام الإفلاس يسري على من يمارس هذه الأعمال، لا على كل مدين.",
+        "options": [("yes", "نعم، أو أسأل عن شركة أو مؤسسة"), ("no", "لا")]},
     "instrument": {
         "question": "ما الذي يثبت المبلغ لديك؟", "why": "نوع المستند هو ما يحدد: طلب تنفيذ مباشر، أو دعوى أمام المحكمة أولاً.",
         "options": [("judgment", "حكم أو أمر قضائي نهائي", _COURT), ("judgment_fast", "حكم غير نهائي لكنه مشمول بالنفاذ المعجل", _COURT),
@@ -94,6 +107,12 @@ REFS = {
     "com17_company": (COMM, 17, "في الدعاوى المتعلقة بالشركات، يكون الاختصاص المكاني للمحكمة التي يقع في نطاق اختصاصها المقر الرئيس للشركة"),
     "com19": (COMM, 19, "أن يخطر المدعي المدعى عليه كتابة بأداء الحق المدعى به قبل (خمسة عشر) يوماً"),
     "com24": (COMM, 24, "لا تسمع الدعاوى التي تختص بنظرها المحكمة بعد مضي (خمس) سنوات"),
+    "sh187": (SHARIA, 187, "مدة الاعتراض بطلب الاستئناف أو التدقيق ثلاثون يوماً"),
+    "com79": (COMM, 79, "تكون المهلة المحددة للاستئناف على الأحكام (ثلاثين) يوماً"),
+    "bank4": ("نظام الإفلاس", 4, "الشخص ذي الصفة الطبيعية الذي يمارس في المملكة أعمالاً تجارية، أو مهنية، أو أعمالاً تهدف إلى تحقيق الربح"),
+    "enf45": (ENF, 45, "أن يتقدم بمنازعة تنفيذ تتعلق بصحة السند التنفيذي"),
+    "enf47": (ENF, 47, "لا يحول وجود منازعة تنفيذ"),
+    "lab234": ("نظام العمل", 234, "بعد مضي اثني عشر شهرا من تاريخ انتهاء علاقة العمل"),
     "com78": (COMM, 78, "الدعاوى اليسيرة التي لا تزيد على خمسين ألف ريال، وفق ما يحدده المجلس"),
     "comreg31": (COMM_REG, 31, "تزيد على خمسمائة ألف ريال"),
     "comreg51": (COMM_REG, 51, "يجب أن يكون رفع جميع الدعاوى التي تختص بنظرها المحكمة"),
@@ -150,7 +169,8 @@ _AGAINST = re.compile(
     r"|\b[يت]طالب(?:ني|نا|وني|ونا)\b|\bطالبني\b|\bعلي (?:دين|ديون|قرض|قروض|اقساط|التزامات|متاخرات)\b"
     r"|(?:^|\bانا |\bوانا |\bصار |\bطلع )علي (?:مبلغ|شيك|سند|فلوس|كمبياله)\b|\b(?:وقفوا|ايقاف|اوقفوا|موقفه|موقوفه) (?:ال)?خدمات\w*|\bخدماتي\b"
     r"|\b(?:ال)?اعسار\w*\b|\bانا (?:ال)?(?:مدين|مديون\w*|معسر|متعثر)\b|\bوقعت\b.*\bمجبر\w*|\bما اقدر (?:اسدد|ادفع)|\bعاجز\w* عن (?:ال)?سداد|\bاسدد ديوني\b|\bديوني كثير\w*"
-    r"|\b(?:حجز\w*|الحجز|تحجز) علي (?:حساب\w*|راتب\w*|سيارت\w*|اموالي)\b|\b(?:جاني|جاتني|جتني|وصلني|وصلتني|وصل لي)\b.*\b(?:بلاغ|اشعار|تبليغ|دعوي|قضيه|تنفيذ|مطالبه)\b")
+    r"|\b(?:ال)?مدعي (?:علي|عليه|عليها)\b(?=.*\b(?:ارد|رد|ادافع)\b)|\bانا (?:ال)?مدعي علي\w*\b"
+    r"|\b(?:انحجز\w*|حجز\w*|الحجز|تحجز) علي (?:حساب\w*|راتب\w*|سيارت\w*|اموالي)\b|\b(?:جاني|جاتني|جتني|وصلني|وصلتني|وصل لي)\b.*\b(?:بلاغ|اشعار|تبليغ|دعوي|قضيه|تنفيذ|مطالبه)\b")
 # سؤال عن الحكم أو العقوبة لا عن كيفية التقديم
 _INFO = re.compile(r"\b(?:عقوبه|عقوبات|غرامه)\b")
 # إجراء على دعوى أو طلب قائم، لا تقديم جديد
@@ -162,6 +182,7 @@ _MINE = re.compile(
     r"\b(?:و)?لي (?:دين|ديون|حق|فلوس|مبلغ|مبالغ|مستحقات|رواتب|راتب)\b|\bمديون\w* لي\b|\b(?:احصل|تحصيل|استرد|استرداد|استرجع|استرجاع|ارجع|اسحب) (?:ال)?(?:\w+ )?(?:ديون\w*|ديني|دين|فلوسي|حقي|مبلغي|مبلغ\w*|مستحقات\w*)\b"
     r"|\b(?:مطنش|مماطل|يماطل|يماطلني|ماطل)\w* (?:في |ب)?(?:ال)?(?:مستحقات\w*|رواتب\w*|راتبي|فلوسي|حقي|سداد|دفع)\b|\bو?(?:ابي|ابغي|ابغا|اريد|ودي|احتاج) (?:فلوسي|حقي|مبلغي|ديني|مستحقاتي)\b|\b(?:ماكل|اكل|ماكلين|اكلوا) (?:علي|حقي|فلوسي|مالي)\b"
     r"|\b(?:اطالب|مطالبه|المطالبه|اطالبه|طالبته)\b.*\b(?:ب|بال|ال)?(?:دين|ديني|مبلغ\w*|فلوس\w*|مالي\w*|مستحقات\w*|حقي)\b"
+    r"|\b(?:ما|لم) (?:نزل|وصل|جا|انصرف|ينزل|يصل)\w* (?:ال)?(?:راتب\w*|رواتب\w*|مستحقات\w*)\b"
     r"|\b(?:مستحقاتي|رواتبي|راتبي|فلوسي)\b.*\b(?:متاخر\w*|ما وصل\w*|ما نزل\w*|ما صرف\w*|لم تصرف|لم يصرف|عند|عنده|عندهم)\b")
 _MINE_WITH = re.compile(r"\b(?:و)?لي (?:عند|عنده|عندها|عندهم|بذمه|بذمته|بذمتها|بذمتهم|في ذمه|في ذمته|علي|عليه|عليها|عليهم)\b|\bعليه\w* لي\b|\bباقي لي\b|\bوله (?:دين|ديون|مبلغ|فلوس) (?:عند|علي)\b|\bاطلب\w*\b")
 # ما سدد، ما رجعها، رافض يدفع
@@ -189,15 +210,39 @@ def _claims_money(t: str) -> bool:
     return bool(_UNPAID.search(t) and (_NUMBER.search(t) or _DUE_THING.search(t) or _DEBTOR_ACTS.search(t)) or _LATE.search(t))
 
 
+KINDS = ("money_claim", "enforcement", "lawsuit")  # ما له أسئلة. غيرها خدمة طُلبت باسمها
+_ASK = r"\b(?:و)?(?:ابي|ابغي|ابغا|اريد|ودي|احتاج|كيف|اقدم|تقديم|طلب|اسوي|اطلع|استخرج|استخراج|اصدر|اصدار)\b"
+_STOP = r"^(?!.*\b(?:افسخ|فسخ|الغي|الغاء|سياره|سيارات|مركبه)\b).*"
+SERVICE_REQUESTS = [(code, re.compile(rx)) for code, rx in (
+    ("objection", r"^(?!.*\b(?:ال)?(?:تحكيم|محكمين|نقض)\b).*\b(?:اعترض|اعتراض|استئناف|استانف|استءناف|استءنف)\b.*\b(?:ال)?(?:حكم|حكما)\b"),
+    ("end_enforcement", r"^(?!.*\b(?:ضدي|علي) *$).*\b(?:انهي|انهاء|الغي|الغاء|اتنازل|تنازل|اسحب|سحب)\b.*\b(?:ال)?تنفيذ\b"),
+    ("payment_proof", r"\b(?:اثبت|اثبات)\b.*\bسداد\w*\b"),
+    ("claim_notice", r"\b(?:اخطار|اخطر)\b.*\bمطالبه\b"),
+    ("heirs", r"\bحصر (?:ال)?(?:ورثه|ارث|تركه)\b"),
+    ("agency", _STOP + rf"(?:\b(?:اوكل|توكيل)\b|{_ASK}.*\b(?:ال)?وكاله\b)"),
+    ("property_transfer", _STOP + r"\b(?:افرغ|افراغ|انقل|نقل)\b.*\b(?:ال)?(?:ارض|عقار|شقه|بيت|فله|صك|عماره|منزل)\b"),
+    ("labour_settlement", r"\b(?:مكتب العمل|فصل\w* (?:\w+ )?(?:ال)?تعسفي\w*|فصلوني|فصلني|(?:قضيه|دعوي|شكوي|مطالبه|خلاف) (?:ال)?عماليه|تسويه وديه|مكافاه نهايه)\b"),
+    ("commercial_report", r"\bبلاغ (?:ال)?تجاري\b|\bغش (?:ال)?تجاري\b|\b(?:ال)?متجر\b.*\b(?:غش\w*|اشتكي|شكوي|بلاغ|ابلغ)\b|\b(?:اشتكي|شكوي|بلاغ|ابلغ)\b.*\b(?:ال)?متجر\b"),
+    ("reconciliation", rf"{_ASK}.*\bصلح\b|\bمنصه تراضي\b"),
+    ("bankruptcy", rf"{_ASK}.*\b(?:ال)?افلاس\b"),
+)]
+
+
 def topic(text: str) -> str | None:
     t = arabic.normalize(text)
     suit = bool(_LAWSUIT.search(t) and not _INVITE.search(t))
-    if (_CRIME.search(t) and not suit) or _EXISTING.search(t) or _INFO.search(t):
+    if (_CRIME.search(t) and not suit) or _INFO.search(t):
         return None
+    against = bool(_AGAINST.search(t))
+    asked = next((code for code, rx in SERVICE_REQUESTS if rx.search(t)), None)
+    if asked in ("objection", "claim_notice") or asked and not against and not _claims_money(t):
+        return asked
     # الوصف قد يحتمل الطرفين («ما سددت القرض»)، وسؤال «المبلغ لك أم عليك؟» هو ما يفصل لا الكلمات
     if _claims_money(t) and not _CRIME.search(t) and (_LENT.search(t) or not _FAMILY.search(t)):
         return "money_claim"
-    if _AGAINST.search(t):
+    if against:  # نسأل عما وصله. والدعوى قد لا تكون مالية، فنبدأ فيها من «دعوى جديدة أم رد؟»
+        return "lawsuit" if re.search(rf"\b(?:{_SUIT}|(?:ال)?مدعي علي\w*)\b", t) else "money_claim"
+    if _EXISTING.search(t):
         return None
     if _ENFORCE.search(t):
         return "enforcement"
@@ -208,8 +253,11 @@ def topic(text: str) -> str | None:
 def path(answers: dict, kind: str = "money_claim") -> list[str]:
     """الأسئلة اللازمة لهذه الإجابات بترتيبها. ينقص السؤال الذي لا يغير النتيجة."""
     if kind == "lawsuit":
-        return ["role"]
+        return ["role", "session"] if answers.get("role") == "reply" else ["role"]
     seq = ["side"]  # طلب التنفيذ يُسأل عن سنده وعمره كالمطالبة المالية، فليس كل حكم سنداً تنفيذياً
+    if answers.get("side") == "against":
+        after = {"lawsuit": ["session"], "enforcement": ["need", "trade"] if answers.get("need") == "cannot" else ["need"]}
+        return [*seq, "received", *after.get(answers.get("received"), [])]
     if answers.get("side") != "mine":
         return seq
     seq.append("instrument")
@@ -253,7 +301,7 @@ def clean(answers: dict, kind: str = "money_claim") -> dict:
 
 
 # ------------------------------------------------------------------ النتيجة
-def _result(outcome: str, title: str, service: str | None = None, court: str | None = None, points=(), gaps=(), needs=()) -> dict:
+def _result(outcome: str, title: str, service: str | None = None, court: str | None = None, points=(), gaps=(), needs=(), also=(), authorities=()) -> dict:
     """points: (قول، مراجع)، و(قول، None) لما لا يدّعي حكماً. القول الذي سقط أحد مراجعه لا يُعرض."""
     if any(resolve(k) is None for k in needs):
         return _result("unverified_basis", "لم نستطع التحقق من الأساس النظامي للمسار، فلا نحدد لك مساراً الآن.",
@@ -268,7 +316,8 @@ def _result(outcome: str, title: str, service: str | None = None, court: str | N
     steps = services_guide.detail(service) if service else None
     if service and not steps:
         gaps.append("خطوات التقديم غير متاحة الآن في الدليل، فلا نعرض لك خطوات غير موثقة. ابدأ من موقع ناجز الرسمي.")
-    return {"outcome": outcome, "title": title, "court": court, "points": shown, "gaps": gaps, "service": steps}
+    return {"outcome": outcome, "title": title, "court": court, "points": shown, "gaps": gaps, "service": steps,
+            "also": [s for code in also if (s := q1("SELECT code, title FROM services WHERE code=?", (code,)))], "authorities": undocumented(authorities)}
 
 
 COST_SUIT = ("رسوم الخدمة الإلكترونية شيء والتكاليف القضائية شيء آخر. تُقدَّر تكاليف الدعوى بنسبة من المبلغ المطالب به، ويتحملها المحكوم عليه.", ["costreg2", "cost13"])
@@ -326,7 +375,7 @@ def _enforcement(a: dict) -> dict:
         gaps.append("لم تعرف من هو المدين. إن كان جهة حكومية فالتنفيذ أمام محكمة التنفيذ الإدارية لا محكمة التنفيذ.")
     points += [("إن نقص شيء في الطلب فلديك 10 أيام عمل من إبلاغك لإكماله، وإلا عُدّ مرفوضاً.", ["enf13"]),
                ("إذا لم ينفذ المدين خلال 5 أيام عمل من إبلاغه بأمر التنفيذ بدأت إجراءات التنفيذ الجبري.", ["enf18"]), COST_ENF]
-    return _result("enforcement", "قدّم طلب تنفيذ مباشرة.", "enforcement", "محكمة التنفيذ", points, gaps, needs=[basis, "enf4", "enf7"])
+    return _result("enforcement", "قدّم طلب تنفيذ مباشرة.", "enforcement", "محكمة التنفيذ", points, gaps, needs=[basis, "enf4", "enf7"], also=["agency", "end_enforcement"])
 
 
 def _government(instrument: str | None = None) -> dict:
@@ -336,10 +385,10 @@ def _government(instrument: str | None = None) -> dict:
         return _result("outside", "التنفيذ على جهة حكومية له محكمة أخرى لم نوثق خطواتها بعد.", court="محكمة التنفيذ الإدارية",
                        points=[("مستندك من السندات التي يشملها نظام التنفيذ أمام ديوان المظالم حين تكون الجهة الحكومية طرفاً فيها.", [ref]),
                                ("المحكمة التي تنظر هذا التنفيذ هي محكمة التنفيذ الإدارية.", ["adm1"])],
-                       gaps=["خطوات التقديم لدى ديوان المظالم ليست في الدليل بعد، فلا نعرض لك خطوات غير موثقة."], needs=[ref, "adm1"])
+                       gaps=["خطوات التقديم لدى ديوان المظالم ليست في الدليل بعد، فلا نعرض لك خطوات غير موثقة."], needs=[ref, "adm1"], authorities=["government"])
     return _result("outside", "المطالبة على جهة حكومية لها جهة أخرى لم نوثق خطواتها بعد.", court="المحكمة الإدارية (ديوان المظالم) إن كان المبلغ عن عقد مع الجهة",
                    points=[("المحاكم الإدارية تنظر الدعاوى المتعلقة بالعقود التي تكون الجهة الحكومية طرفاً فيها.", ["bog13"])],
-                   gaps=["خطوات التقديم لدى ديوان المظالم ليست في الدليل بعد، فلا نعرض لك خطوات غير موثقة."], needs=["bog13"])
+                   gaps=["خطوات التقديم لدى ديوان المظالم ليست في الدليل بعد، فلا نعرض لك خطوات غير موثقة."], needs=["bog13"], authorities=["government"])
 
 
 def _lawsuit(a: dict) -> dict:
@@ -350,14 +399,13 @@ def _lawsuit(a: dict) -> dict:
         return _government()
     origin = a["origin"]
     if origin == "wage":
-        return _result("outside", "المطالبة بالأجور لها مسار عمالي لم نوثق خطواته بعد.", court="المحكمة العمالية",
-                       points=[("المحاكم العمالية هي المختصة بمنازعات عقود العمل والأجور.", ["sh34"])], gaps=["قد تسبق الدعوى العمالية إجراءات لم نوثقها في الدليل بعد."], needs=["sh34"])
+        return _labour()
     if origin == "rent":
         return _result("outside", "المطالبة بالإيجار لها تفاصيل لم نوثق خطواتها بعد.", court="المحكمة العامة عند رفع دعوى",
                        points=[("المحاكم العامة تنظر دعاوى دفع أجرة العقار.", ["sh31", "sh31_rent"])],
-                       gaps=["قد يكون لعقد الإيجار الموثق إلكترونياً مسار تنفيذ مباشر، ولم نوثقه في الدليل بعد."], needs=["sh31", "sh31_rent"])
+                       gaps=["قد يكون لعقد الإيجار الموثق إلكترونياً مسار تنفيذ مباشر، ولم نوثقه في الدليل بعد."], needs=["sh31", "sh31_rent"], authorities=["rent"])
     if origin == "bank":
-        return _result("outside", "منازعات البنوك والتمويل والتأمين لم نوثق مسارها بعد.", gaps=["قد تختص بها جهة غير المحاكم المعتادة، فلا نوجهك إلى مسار غير موثق."])
+        return _result("outside", "منازعات البنوك والتمويل والتأمين لم نوثق مسارها بعد.", gaps=["قد تختص بها جهة غير المحاكم المعتادة، فلا نوجهك إلى مسار غير موثق."], authorities=["bank", "insurance"])
     points = [("مستندك الحالي ليس من السندات التي تُنفَّذ مباشرة، فالبداية دعوى تطلب فيها الحكم بالمبلغ. إذا صدر لك حكم نهائي قدّمت به طلب تنفيذ.", ["enf7", "enf7_judgment"])]
     if a["instrument"] == "note_new":
         points = [("السند لأمر أو الكمبيالة لا تُنفَّذ مباشرة إلا إذا كانت مسجلة في منصة إلكترونية وطنية، وسندك غير مسجل. فالبداية دعوى تطلب فيها الحكم بالمبلغ.", ["enf7_note"])]
@@ -424,30 +472,86 @@ def _lawsuit(a: dict) -> dict:
     if a["instrument"] == "none":
         gaps.append("لا يوجد لديك مستند مكتوب. لا نقدّر هنا كفاية ما لديك للإثبات.")
     points.append(COST_SUIT)
-    return _result("lawsuit", "ارفع دعوى بصحيفة دعوى عبر ناجز.", "lawsuit", court, points, gaps, need)
+    also = (["claim_notice"] if court == "المحكمة التجارية" else []) + ["reconciliation", "agency"] + (["heirs"] if a["debtor"] == "deceased" else [])
+    return _result("lawsuit", "ارفع دعوى بصحيفة دعوى عبر ناجز.", "lawsuit", court, points, gaps, need, also)
 
 
-def _debtor(title: str = "المبلغ يُطلب منك، فلا نعرض لك خطوات من يطالب بحقه.") -> dict:
-    return _result("debtor", title,
-                   gaps=["لم نوثق بعد خطوات الرد على الدعوى أو الاعتراض أو إثبات السداد أو الإعسار، فلا نخمّن لك.",
-                         "إن وصلك تبليغ من محكمة فلا تهمل موعده، وافتح القضية أو الطلب من حسابك في ناجز لترى المطلوب منك."])
+def _labour() -> dict:
+    return _result("service", "ابدأ بطلب التسوية الودية لدى وزارة الموارد البشرية، فهي المرحلة الأولى قبل المحكمة العمالية.", "labour_settlement", "المحكمة العمالية، إن تعذرت التسوية الودية",
+                   points=[("المحاكم العمالية هي المختصة بمنازعات عقود العمل والأجور.", ["sh34"]),
+                           ("لا تقبل المحكمة العمالية الدعوى بعد مضي 12 شهراً من انتهاء علاقة العمل، ما لم تقبل عذرك أو يقر الطرف الآخر بالحق.", ["lab234"])],
+                   gaps=["إن كنت عاملاً منزلياً أو موظفاً حكومياً فقد يختلف مسارك، ولم نوثقه."], needs=["sh34"], also=["agency"])
 
 
-def _new_or_reply(role: str) -> dict:
+ENF_CLOCK = ("إن لم تنفذ خلال 5 أيام عمل من إبلاغك بأمر التنفيذ بدأت إجراءات التنفيذ الجبري على أموالك.", ["enf18"])
+REPLY = ["agency", "reconciliation"]
+
+
+def _sued(session: str) -> dict:
+    if session == "before":
+        return _result("service", "قدّم مذكرة الدفاع الأولى قبل عقد الجلسة الأولى.", "defence_memo",
+                       gaps=["نشرح كيف تقدّم المذكرة، ولا نحدد لك مضمون دفاعك.", "تقديم المذكرة لا يعني أن حضور الجلسة سقط عنك. راجع موعدها في ناجز."], also=["memo", *REPLY])
+    if session == "after":
+        return _result("service", "قدّم ردك بطلب إيداع مذكرة في القضية.", "memo", gaps=["المذكرات بعد الجلسة الأولى تكون وفق ما تقرره الدائرة، فراجع ما طلبته منك وموعده في ناجز."], also=REPLY)
+    if session == "judged":
+        return _result("service", "إن كان الحكم من محكمة الدرجة الأولى ويقبل الاعتراض فقدّم اعتراضك خلال مدته.", "objection",
+                       points=[("في الدعاوى التي يحكمها نظام المرافعات الشرعية: مدة طلب الاستئناف 30 يوماً، و10 أيام في المسائل المستعجلة. ومن فاتته سقط حقه في الطلب.", ["sh187"]),
+                               ("في المحكمة التجارية: 30 يوماً من التاريخ المحدد لتسليم نسخة الحكم، و10 أيام للأحكام الصادرة في الاختصاص وفي الدعاوى المستعجلة.", ["com79"])],
+                       gaps=["لا نعرف متى بدأت مدتك ولا هل حكمك يقبل الاعتراض. تاريخ التسليم أو التبليغ في ناجز هو المرجع."], also=["agency"])
+    return _result("undetermined", "اعرف أولاً أين وصلت الدعوى.", gaps=["افتح القضية من حسابك في ناجز وانظر: هل حُدد موعد للجلسة الأولى؟ هل عُقدت؟ هل صدر حكم؟ ثم أعد الإجابة."], also=["defence_memo", "memo", "objection"])
+
+
+def _enforced(a: dict) -> dict:
+    need = a["need"]
+    if need == "paid":
+        return _result("service", "قدّم طلب إثبات السداد على طلب التنفيذ.", "payment_proof", points=[ENF_CLOCK], gaps=["الطلب يُعرض على طالب التنفيذ ليقبله أو يرفضه. ولم نوثق ما تفعله إن رفض."], also=["agency"])
+    if need == "time":
+        return _result("service", "قدّم طلب إمهال على طلب التنفيذ.", "postpone", points=[ENF_CLOCK], gaps=["تقديم الطلب لا يعني الموافقة عليه. الصفحة الرسمية تجعل رفع الأوامر بعد الموافقة، وتشترط شروطاً قد لا تنطبق عليك."], also=REPLY)
+    if need == "dispute":
+        return _result("outside", "لك أن تتقدم بمنازعة تنفيذ، ولم نوثق خطوات تقديمها بعد.", court="محكمة التنفيذ",
+                       points=[("منازعة التنفيذ تكون في صحة السند التنفيذي أو شروط تنفيذه أو اختصاص المحكمة.", ["enf45"]), ("المنازعة لا توقف إجراءات التنفيذ ما لم يقرر المختص بنظرها ذلك.", ["enf47"]), ENF_CLOCK],
+                       gaps=["خطوات تقديم المنازعة في ناجز ليست في الدليل بعد، فلا نخمّن لك."], needs=["enf45", "enf47"], also=["payment_proof", "agency"])
+    if need == "cannot" and a["trade"] == "yes":
+        return _result("service", "قد يناسبك طلب إفلاس، بحسب وضعك ونوع الإجراء.", "bankruptcy", points=[("نظام الإفلاس يسري على من يمارس في المملكة أعمالاً تجارية أو مهنية أو بقصد الربح، وعلى الشركات.", ["bank4"]), ENF_CLOCK],
+                       gaps=["لإجراءات الإفلاس أنواع وآثار كبيرة على أموالك وعملك. لا نحدد لك نوعها، فلا تقدّم الطلب قبل أن تعرفها."], needs=["bank4"], also=["postpone", "reconciliation"])
+    if need == "cannot":
+        gaps = ["لم نجد شرحاً رسمياً كافياً لخطوات تقديم دعوى الإعسار، فلا نخمّن لك."]
+        if a["trade"] == "unknown":
+            gaps.append("إن كنت تمارس عملاً تجارياً أو مهنياً فقد يناسبك طلب إفلاس.")
+        return _result("outside", "إثبات الإعسار لم نوثق خطواته بعد.", points=[ENF_CLOCK], gaps=gaps, also=["postpone", "reconciliation"])
+    return _result("undetermined", "حدد وضعك من المبلغ لنعرف الطلب المناسب.", points=[ENF_CLOCK], gaps=["افتح طلب التنفيذ من حسابك في ناجز وانظر المبلغ والسند وطالب التنفيذ، ثم أعد الإجابة."], also=["payment_proof", "postpone"])
+
+
+def _debtor(a: dict) -> dict:
+    if a["received"] == "lawsuit":
+        return _sued(a["session"])
+    if a["received"] == "enforcement":
+        return _enforced(a)
+    if a["received"] == "notice":
+        return _result("service", "إن كانت المطالبة مقدمة عبر منصة التسوية فراجعها هناك واقبلها أو ارفضها.", "settlement",
+                       gaps=["لا نعرف من أرسل لك الرسالة. ادخل المنصة بنفسك، ولا تدفع من رابط وصلك في رسالة.", "إن لم تجد المطالبة في المنصة فقد تكون إخطاراً قبل دعوى، فتابع قضاياك في ناجز."], also=REPLY)
+    if a["received"] == "nothing":
+        return _result("service", "لا إجراء ضدك بحسب إجابتك. إن أردت اتفاقاً مع صاحب المبلغ فقدّم طلب صلح.", "reconciliation", gaps=["عدم وصول شيء إليك لا يؤكد عدم وجود دعوى أو طلب تنفيذ. تحقق من حسابك في ناجز."], also=["settlement"])
+    return _result("undetermined", "اعرف أولاً ما الذي وصلك.", gaps=["ادخل حسابك في ناجز وانظر: هل عليك قضية؟ هل عليك طلب تنفيذ؟ ثم أعد الإجابة.", "إن وصلك تبليغ من محكمة فلا تهمل موعده."])
+
+
+def _new_or_reply(role: str, session: str = "unknown") -> dict:
     if role == "new":
         return _result("service", "خطوات رفع صحيفة دعوى عبر ناجز.", "lawsuit", None, [VENUE],
-                       ["لم نحدد المحكمة المختصة لأننا لم نسأل عن نوع النزاع. إن كان طلبك مبلغاً مالياً فأجب عن أسئلة المطالبة المالية."])
+                       ["لم نحدد المحكمة المختصة لأننا لم نسأل عن نوع النزاع. إن كان طلبك مبلغاً مالياً فأجب عن أسئلة المطالبة المالية.",
+                        "إن كانت الدعوى على جهة حكومية فقد يختص بها ديوان المظالم لا محاكم وزارة العدل. وإن كانت عمالية فابدأ بالتسوية الودية."],
+                       also=["labour_settlement", "reconciliation", "agency"], authorities=["government"])
     if role == "reply":
-        return _debtor("الدعوى مرفوعة عليك، فلا نعرض لك خطوات من يرفع دعوى جديدة.")
+        return _sued(session)
     return _result("undetermined", "حدد أولاً هل ترفع دعوى جديدة أم ترد على دعوى عليك.",
                    gaps=["إن وصلك تبليغ من محكمة أو كان اسمك «المدعى عليه» فالدعوى مرفوعة عليك.", "لا نعرض خطوات قبل ذلك، فخطوات الطرفين مختلفة."])
 
 
 def decide(answers: dict, kind: str = "money_claim") -> dict:
     if kind == "lawsuit":
-        return _new_or_reply(answers["role"])
+        return _new_or_reply(**answers)
     if answers["side"] == "against":
-        return _debtor()
+        return _debtor(answers)
     if answers["side"] == "unknown":
         return _result("undetermined", "حدد أولاً هل المبلغ لك أم عليك.",
                        gaps=["إن كنت تنتظر أن يصلك المبلغ فهو لك. وإن كنت من استلفه أو وقّع على سداده أو كفل غيره فهو عليك.", "لا نعرض خطوات قبل ذلك، فخطوات الطرفين مختلفة."])
@@ -473,9 +577,47 @@ def decide(answers: dict, kind: str = "money_claim") -> dict:
     return _enforcement(answers) if answers["instrument"] in EXECUTIVE else _lawsuit(answers)
 
 
-NO_GUIDE = "لا يوجد في الدليل حتى الآن شرح موثق لهذا الطلب، فلا نخمّن لك خطوات. الموثق حالياً: المطالبة بمبلغ مالي، وصحيفة الدعوى، وطلب التنفيذ."
-DEBTOR_SIDE = ("يبدو أن الإجراء قائم أو أن المطالبة موجهة إليك. الدليل يشرح حتى الآن خطوات من يطالب بحقه فقط، ولم نوثق بعد خطوات الرد أو الاعتراض أو الإعسار، "
-               "فلا نخمّن لك. إن كنت أنت صاحب المبلغ فاختر «طلبي مبلغ مالي».")
+def _service(code: str) -> dict:
+    """خدمة طُلبت باسمها. الخطوات من صفحتها، وما نقوله معها محدود بما نعرفه عنها."""
+    if code == "labour_settlement":
+        return _labour()
+    if code == "objection":
+        return _sued("judged")
+    if code == "bankruptcy":
+        return _enforced({"need": "cannot", "trade": "yes"})
+    if code == "payment_proof":
+        return _enforced({"need": "paid"})
+    title = q1("SELECT title FROM services WHERE code=?", (code,))
+    return _result("service", f"خطوات «{title['title']}»." if title else "هذه الخدمة غير متاحة في الدليل الآن.", code,
+                   gaps=["هذه الخدمة لطالب التنفيذ وحده. إن كان التنفيذ عليك وقد سددت فالخدمة المناسبة إثبات السداد."] if code == "end_enforcement" else (),
+                   also=["payment_proof"] if code == "end_enforcement" else ())
+
+
+# ------------------------------------------------------------------ ما لم نوثقه
+_NO_DATE = "وجدنا صفحة رسمية بلا تاريخ تعديل معلن، فلا نصف خطواتها بأنها حديثة."
+_BLOCKED = "لم نستطع قراءة شرح رسمي لهذه الخدمة، فالموقع لا يسمح بقراءته آلياً."
+_NOT_YET = "لم نجمع شرحها الرسمي بعد."
+UNDOCUMENTED = {  # المفتاح: (الطلب، الجهة، الموقع الرسمي، السبب، عبارات الطلب)
+    "rent": ("عقود الإيجار ومنازعاتها", "منصة إيجار", "https://www.ejar.sa", _BLOCKED, r"(?:ال)?(?:موجر|ايجار\w*|مستاجر\w*|استاجر\w*)"),
+    "broker": ("الوساطة العقارية وجمعيات الملاك", "الهيئة العامة للعقار", "https://rega.gov.sa", _BLOCKED, r"(?:ال)?(?:وسيط|وساطه|سمسار|دلال) (?:ال)?عقار\w*|جمعيه (?:ال)?ملاك|اتحاد (?:ال)?ملاك"),
+    "insurance": ("شكاوى التأمين", "هيئة التأمين", "https://www.ia.gov.sa/ar/home", _NOT_YET, r"(?:ال)?تامين"),
+    "bank": ("شكاوى البنوك وشركات التمويل", "البنك المركزي السعودي", "https://www.sama.gov.sa/ar-sa/Pages/default.aspx", _NO_DATE, r"(?:ال|لل)?(?:بنك|بنوك|مصرف|تمويل|قرض)\w*|بطاقه ائتمان\w*"),
+    "government": ("الدعوى على جهة حكومية", "ديوان المظالم", "https://www.bog.gov.sa/EServices/Pages/file-case.aspx", _NO_DATE, r"قرار (?:ال)?اداري|ديوان (?:ال)?مظالم|جهه حكوميه|(?:ال)?محكمه (?:ال)?اداريه"),
+    "interior": ("الرخص والهوية والإقامة والجوازات والمخالفات المرورية", "أبشر، وزارة الداخلية", "https://www.absher.sa", _NOT_YET,
+                 r"رخصه (?:ال)?(?:قياده|سياقه|سير)|(?:ال)?جواز\w*|(?:ال)?اقامه|(?:ال)?هويه|مخالفه مروريه|مخالفات مروريه|(?:ال)?مخالفه|غرامه|ساهر|ملكيه (?:ال)?(?:سياره|مركبه)|تاشيره"),
+    "business": ("السجل التجاري وتأسيس الشركات", "المركز السعودي للتنافسية والأعمال", "https://scbc.gov.sa", _NOT_YET, r"(?:ال)?سجل (?:ال)?تجاري|تاسيس (?:ال)?شركه|(?:اسس|افتح) (?:ال)?(?:شركه|موسسه)"),
+    "tax": ("الزكاة والضرائب والجمارك", "هيئة الزكاة والضريبة والجمارك", "https://zatca.gov.sa/ar/Pages/default.aspx", _NOT_YET, r"(?:ال)?(?:ضريبه|ضرائب|ضريبي\w*|زكاه|جمارك)"),
+    "social_insurance": ("التأمينات الاجتماعية", "المؤسسة العامة للتأمينات الاجتماعية", "https://gosi.gov.sa", _NOT_YET, r"(?:ال)?تامينات\w*|ساند"),
+}
+_UNDOCUMENTED = {k: re.compile(rf"\b(?:و|ب)?(?:{v[4]})\b") for k, v in UNDOCUMENTED.items()}
+
+
+def undocumented(keys=None) -> list[dict]:
+    return [{"key": k, "title": v[0], "authority": v[1], "url": v[2], "why": v[3]} for k, v in UNDOCUMENTED.items() if keys is None or k in keys]
+
+
+NO_GUIDE = "لا يوجد في الدليل حتى الآن شرح موثق لهذا الطلب، فلا نخمّن لك خطوات. انظر قائمة الخدمات الموثقة، أو ابدأ من موقع الجهة الرسمية."
+EXISTING = "طلبك يخص إجراءً قائماً، ولم نوثق خطواته بعد، فلا نخمّن لك. افتح القضية أو الطلب من حسابك في ناجز لترى الطلبات المتاحة فيه."
 
 
 def _given(ans: dict) -> list[dict]:
@@ -492,12 +634,14 @@ def saved_answers(case_id: int) -> list[dict]:
 def ask(text: str, answers: dict | None = None, forced: str | None = None) -> dict:
     kind = forced or topic(text)
     t = arabic.normalize(text)
-    if kind:
+    if kind in KINDS:
         ans = clean(answers or {}, kind)
         nq = next_question(ans, kind)
         result = None if nq else decide(ans, kind)
         if result and result["service"] and _INSOLVENT.search(t):
             result["gaps"].append("ذكرت الإعسار أو الإفلاس. لم نوثق أثره على طلبك، فقد يغيّر الطريق أو يوقفه.")
-        return {"topic": kind, "answers": ans, "kept": known(answers or {}), "given": _given(ans), "question": nq, "result": result, "message": None}
-    out = {"topic": None, "answers": {}, "kept": {}, "given": [], "question": None, "result": None, "message": None}
-    return out | {"message": DEBTOR_SIDE if _AGAINST.search(t) or _EXISTING.search(t) else NO_GUIDE}
+        return {"topic": kind, "answers": ans, "kept": known(answers or {}), "given": _given(ans), "question": nq, "result": result, "message": None, "authorities": []}
+    out = {"topic": kind, "answers": {}, "kept": {}, "given": [], "question": None, "result": None, "message": None, "authorities": []}
+    if kind:
+        return out | {"result": _service(kind)}
+    return out | {"message": EXISTING if _EXISTING.search(t) else NO_GUIDE, "authorities": undocumented([k for k, rx in _UNDOCUMENTED.items() if rx.search(t)])}

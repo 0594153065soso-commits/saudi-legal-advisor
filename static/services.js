@@ -82,6 +82,11 @@ function lawRef(r) {
     r.warning ? [" ", h("span", { class: "badge warn" }, r.warning)] : null), h("blockquote", { class: "small" }, r.quote));
 }
 
+/* ما لم نوثقه: الجهة ورابطها الرسمي والسبب، بلا خطوات */
+function authoritiesView(list) {
+  return list.length ? h("ul", { class: "small svc-authorities" }, list.map((a) => h("li", {}, a.title, ": ", outLink(a.url, a.authority), " ", h("span", { class: "badge warn" }, "غير موثق"), " ", h("span", { class: "muted" }, a.why)))) : null;
+}
+
 function resultView(r, key) {
   const law = r.points.length || r.court;
   return [
@@ -90,6 +95,8 @@ function resultView(r, key) {
       r.points.map((p) => h("div", { class: "point" }, h("p", {}, p.text, [...new Set(p.refs.map((x) => x.warning).filter(Boolean))].map((w) => [" ", h("span", { class: "badge warn" }, w)])), h("details", {}, h("summary", { class: "small" }, "السند النظامي"), p.refs.map(lawRef))))) : null,
     r.gaps.length ? h("div", { class: "notice warn" }, h("strong", {}, "ما لا نؤكده"), h("ul", {}, r.gaps.map((g) => h("li", {}, g)))) : null,
     r.service ? h("section", { class: "section" }, h("h3", {}, "طريقة التقديم الإلكتروني"), serviceView(r.service, key)) : null,
+    authoritiesView(r.authorities),
+    r.also.length ? h("p", { class: "small" }, "خدمات موثقة قد تحتاجها: ", r.also.map((s, n) => [n ? "، " : "", h("a", { href: `#/services/${s.code}` }, s.title)])) : null,
   ];
 }
 
@@ -126,6 +133,7 @@ function procedureView(box, d, submit, { key = null, focus = false, edit = null 
     edit ? h("button", { class: "btn ghost", onclick: () => show(d) }, "إلغاء التغيير") : null,
     d.result && !edit ? resultView(d.result, key) : null,
     d.message ? h("div", { class: "notice", id: "svcm", tabindex: "-1" }, d.message) : null,
+    d.message ? authoritiesView(d.authorities) : null,
     d.topic !== "money_claim" && !edit ? h("button", { class: "btn ghost", onclick: () => startMoney(box, submit, key) }, "طلبي مبلغ مالي، ساعدني في تحديد المسار") : null,
     err].flat(Infinity).filter(Boolean));
   if (focus) (box.querySelector("#svcq") || box.querySelector("#svcr") || box.querySelector("#svcm"))?.focus();
@@ -158,7 +166,7 @@ async function pageServices(code) {
           h("button", { class: "btn ghost", onclick: mark("changed") }, "تغيّرت"), h("button", { class: "btn ghost", onclick: mark("unreachable") }, "تعذر التحقق"))) : null);
     return;
   }
-  const list = await api("/services");
+  const [list, missing] = await Promise.all([api("/services"), api("/services/undocumented")]);
   const ta = h("textarea", { id: "svc-text", maxlength: 8000, style: "min-height:90px", placeholder: "مثال: سلفت شخصاً 50 ألف ريال ولم يرجعها، كيف أطالبه؟" });
   const out = h("div", {}, h("p", { class: "muted" }, "ستظهر هنا الأسئلة ثم الخطوات."));
   const ask = async (text) => {
@@ -168,11 +176,13 @@ async function pageServices(code) {
   render(h("h1", {}, "دليل الخدمات والإجراءات"),
     h("p", { class: "muted" }, "اكتب ما تريد إنجازه، ونحدد لك الطريق وخطوات التقديم من الأدلة الرسمية. ما لم نوثقه نقول لك إننا لم نوثقه."),
     h("div", { class: "card" }, h("label", { for: "svc-text" }, "ماذا تريد أن تنجز؟"), ta,
-      h("div", { class: "chips", style: "margin:10px 0" }, ["سلفت شخصاً مبلغاً ولم يرجعه", "عندي سند لأمر لم يُسدد", "لا أعرف كيف أرفع دعوى"].map((x) => h("button", { type: "button", class: "chip", onclick: () => { ta.value = x; ask(x); } }, x))),
+      h("div", { class: "chips", style: "margin:10px 0" }, ["سلفت شخصاً مبلغاً ولم يرجعه", "عندي سند لأمر لم يُسدد", "لا أعرف كيف أرفع دعوى", "رفعوا علي دعوى", "ما نزل راتبي"].map((x) => h("button", { type: "button", class: "chip", onclick: () => { ta.value = x; ask(x); } }, x))),
       h("button", { class: "btn", onclick: () => (ta.value.trim() ? ask(ta.value) : toast("اكتب ما تريد إنجازه")) }, "أرشدني"),
       h("p", { class: "small muted" }, "لا نحفظ ما تكتبه هنا. لا تكتب رقم هوية أو حساب أو كلمة مرور أو رمز تحقق.")),
     h("div", { class: "card procedure", id: "svc-out" }, h("h2", {}, "طريقك"), out),
     h("h2", {}, "الخدمات الموثقة"),
-    h("ul", { class: "clean card" }, list.map((s) => h("li", {}, h("a", { href: `#/services/${s.code}` }, s.title), ` — ${s.authority}، ${s.platform} `,
-      h("span", { class: "badge " + CHECK_LABELS[s.freshness.state][0] }, "آخر تحقق ", h("bdi", { dir: "ltr" }, s.freshness.last_verified_on || "—"))))));
+    h("div", { class: "card" }, [...new Set(list.map((s) => s.group))].map((g) => [h("h3", {}, g), h("ul", { class: "clean" }, list.filter((s) => s.group === g).map((s) => h("li", {}, h("a", { href: `#/services/${s.code}` }, s.title), ` — ${s.authority}، ${s.platform} `,
+      h("span", { class: "badge " + CHECK_LABELS[s.freshness.state][0] }, "آخر تحقق ", h("bdi", { dir: "ltr" }, s.freshness.last_verified_on || "—")))))])),
+    h("h2", {}, "ما لم نوثقه بعد"),
+    h("div", { class: "card" }, h("p", { class: "small muted" }, "لا نعرض خطوات لهذه الخدمات. ابدأ من موقع الجهة الرسمية."), authoritiesView(missing)));
 }

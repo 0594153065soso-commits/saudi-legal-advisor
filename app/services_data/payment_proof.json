@@ -1,0 +1,183 @@
+{
+ "code": "payment_proof",
+ "title": "إثبات السداد",
+ "authority": "وزارة العدل",
+ "platform": "ناجز",
+ "service_url": "https://najiz.sa/applications/iExecution#/",
+ "notes": [],
+ "sources": [
+  {
+   "key": "page",
+   "title": "صفحة خدمة «إثبات السداد» — وزارة العدل",
+   "url": "https://www.moj.gov.sa/ar/eServices/Pages/0fabf9ed-05ba-497e-9e4e-1e227103fc00.aspx",
+   "kind": "page",
+   "published": "آخر تعديل: 7 جمادى الأولى 1448",
+   "captured_on": "2026-12-30",
+   "method": "نُسخ النص من الصفحة، وطوبقت بصمته",
+   "evidence": "payment_proof-page.txt"
+  }
+ ],
+ "items": [
+  {
+   "kind": "about",
+   "text": "خدمة إلكترونية تُتيح للمستفيد (المنفذ ضده) طلب إثبات سداد مبلغ مالي لطالب التنفيذ خارج المحكمة.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تسجيل الدخول إلى بوابة ناجز بحساب النفاذ الوطني",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار جميع الخدمات الإلكترونية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار باقة (التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الدخول إلى خدمة (إثبات السداد)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الضغط على أيقونة (تقديم طلب جديد)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار طلب التنفيذ",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "متابعة طلبات الإجراء",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "الضغط على (طلب إجراء إثبات السداد)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تحديد نوع السداد",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار طالب التنفيذ المسدد له",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إدخال قيمة الوفاء",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إرفاق ما يثبت السداد في المرفقات",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "الإقرار",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "حفظ وإرسال",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "بعد الإرسال",
+   "text": "يتم إشعار طالب التنفيذ برسالة نصية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "بعد الإرسال",
+   "text": "قبول/رفض طالب التنفيذ",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "يجب أن تكون حالة طلب التنفيذ (قيد التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "عدم وجود طلب إجراء انهاء السند التنفيذي حالته (قيد التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "عدم وجود طلب إجراء إمهال / تاجيل السند التنفيذي حالته (قيد التنفيذ او قيد المعالجة)",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "عدم وجود طلب تحويل من الدائرة أو تحويل آلي حالته (جاري التحويل)",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "عدم وجود طلب إجراء تحويل مبلغ محجوز حالته (قيد التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "عدم وجود طلب إجراء من نفس النوع حالته (قيد التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "الخدمة متاحة لطلبات المسار المالي و الطلبات الشخصية (النفقات والصداق)",
+   "source": "page"
+  },
+  {
+   "kind": "document",
+   "text": "لايوجد مستندات مطلوبة",
+   "source": "page"
+  },
+  {
+   "kind": "know",
+   "text": "أن خدمة طلب إثبات سداد لطالب التنفيذ لإثبات سداد مبلغ مالي خارج المحكمة",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "منصة ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "duration",
+   "text": "5 أيام",
+   "source": "page"
+  },
+  {
+   "kind": "fee",
+   "text": "مجانية",
+   "source": "page"
+  }
+ ]
+}

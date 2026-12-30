@@ -1,0 +1,154 @@
+{
+ "code": "memo",
+ "title": "طلب إيداع مذكرة",
+ "authority": "وزارة العدل",
+ "platform": "ناجز",
+ "service_url": "https://najiz.sa/applications/courts/lawsuits-requests",
+ "notes": [],
+ "sources": [
+  {
+   "key": "page",
+   "title": "صفحة خدمة «طلب إيداع مذكرة» — وزارة العدل",
+   "url": "https://www.moj.gov.sa/ar/eServices/Pages/d37abd59-ae3b-4881-9a13-4322bac124e1.aspx",
+   "kind": "page",
+   "published": "آخر تعديل: 7 جمادى الأولى 1448",
+   "captured_on": "2026-12-30",
+   "method": "نُسخ النص من الصفحة، وطوبقت بصمته",
+   "evidence": "memo-page.txt"
+  }
+ ],
+ "items": [
+  {
+   "kind": "about",
+   "text": "خدمة الكترونية تتيح للمستفيد إيداع المذكرات والرد عليها؛ وفقاً لما تقرره الدائرة القضائية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تسجيل الدخول على بوابة ناجز بحساب النفاذ الوطني",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار جميع الخدمات الإلكترونية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار باقة (القضاء)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الدخول إلى خدمة (طلب إيداع مذكرة)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الضغط على أيقونة (تقديم طلب جديد)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار القضية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار (الطلبات)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إضافة (طلب جديد)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار (طلب إيداع مذكرة)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إدخال بيانات الطلب",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "الضغط على أيقونة (تقديم الطلب)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "بعد الإرسال",
+   "text": "يتم إشعار المستفيد برسالة نصية برقم الطلب",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "وكالة سارية المفعول تتضمن بند المرافعة، في حال كان مقدم الطلب وكيلاً عن المستفيد",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "صك ولاية ساري المفعول، في حال كان مقدم الطلب ولياً على المستفيد",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "أن تكون حالة القضية قيد النظر",
+   "source": "page"
+  },
+  {
+   "kind": "document",
+   "text": "لايوجد مستندات مطلوبة",
+   "source": "page"
+  },
+  {
+   "kind": "know",
+   "text": "المواد النظامية المرتبطة بالخدمة في نظام المحاكم التجارية ولائحته التنفيذية ونظام المرافعات الشرعية ولائحته التنفيذية ونظام الإجراءات الجزائية ولائحته التنفيذية ولائحة الاستئناف",
+   "source": "page"
+  },
+  {
+   "kind": "know",
+   "text": "الخدمة لا تتطلب زيارة المحكمة",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "مركز ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "تطبيق ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "منصة ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "duration",
+   "text": "فورية",
+   "source": "page"
+  },
+  {
+   "kind": "fee",
+   "text": "مجانية",
+   "source": "page"
+  }
+ ]
+}
