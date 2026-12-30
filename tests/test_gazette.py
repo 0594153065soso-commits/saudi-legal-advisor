@@ -142,3 +142,11 @@ def test_crawl_delay_is_honoured_between_requests_to_the_same_site(monkeypatch):
     c("https://laws.boe.gov.sa/robots.txt")
     c("https://laws.boe.gov.sa/a")
     assert slept == [10.0], "استيراد الحزمة لا يطلب من الموقع شيئاً فلا ينتظر"
+
+
+def test_a_date_inside_the_text_is_not_the_start_of_the_whole_document():
+    # لائحة المؤسسات التعليمية الخاصة (uqn 4002248): النماذج يُعمل بها من نشرها، واللائحة نفسها من نفاذ النظام
+    day = dt.date(2026, 10, 30)
+    inner = "المادة الثالثة والعشرون:\nتُنشر النماذج والأدلة، ويُعمل بها من تاريخ نشرها، أو من التاريخ المحدد فيها.\n"
+    assert collector.effective_date(inner + "المادة الخامسة والعشرون:\nيُعمل بهذه اللائحة من تاريخ نفاذ النظام.", day) is None
+    assert collector.effective_date(inner + "تنشر اللائحة في الجريدة الرسمية، ويعمل بها بعد (ثلاثين) يومًا من تاريخ نشرها.", day) == "2026-11-29"

@@ -45,6 +45,9 @@ def to_markdown(rep: dict) -> str:
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "report"
+    if cmd in ("--help", "-h", "help"):
+        print(__doc__)
+        return 0
     # الأصول تُشفر عند الحفظ: لا يُحفظ أصل إلا بمفتاح باقٍ، وعلى جهاز المستخدم بمفتاح المنصة نفسه وبلا بيانات تجريبية
     keys = Path(settings.db_path).resolve().parent / "local-secrets.json"
     if settings.env != "production" and (keys.exists() or (cmd in SAVES_ORIGINALS and not os.environ.get("FILE_ENCRYPTION_KEY"))):

@@ -282,7 +282,8 @@ def effective_date(text: str, published: dt.date) -> str | None:
     m = None
     for m in re.finditer(r"يعمل\s+(?:بهذا\s+النظام|بالنظام|باللائحه|به|بها)\s+(?:(?:بعد|بمضي)\s+(?:مضي\s+)?\(?([^()]{3,20}?)\)?\s+يوما?\s+)?من\s+تاريخ\s+نشر", t):
         pass
-    if not m:
+    # بعده بدء مربوط بنفاذ نظام آخر: ما قُرئ يخص نماذج أو جداول داخل النص، لا النص كله
+    if not m or re.search(r"يعمل\s+(?:بهذه\s+)?(?:اللائحه|باللائحه|بها|به)\s+(?:اعتبارا\s+)?من\s+تاريخ\s+(?:نفاذ|العمل|سريان)", t[m.end():]):
         return None
     if not m[1]:
         return published.isoformat()

@@ -465,6 +465,7 @@ function analysisView(full, opts = {}) {
   };
   const out = [];
   if (res.demo_data_used) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), "هذا التحليل استند إلى «بيانات تجريبية» مصاغة لاختبار المنصة، وليست نصوصاً نظامية رسمية. لا تعتمد عليها في أي قرار."));
+  if (res.newer_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.newer_notice));
   if (res.unverified_status_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.unverified_status_notice));
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
   if (res.external_ai_notice) out.push(h("div", { class: "notice" }, res.external_ai_notice));
@@ -497,7 +498,7 @@ function analysisView(full, opts = {}) {
           h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no)),
         statusNotice(lt.legal_status, lt.is_demo),
         h("p", { class: "small" }, h("strong", {}, "النص يقول:")),
-        h("blockquote", {}, "«", lt.quote, "»"),
+        h("blockquote", {}, "«", lt.quote, "»"), newerBox(lt.newer),
         h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")"),
           lt.explanation_status ? [" ", h("span", { class: lt.explanation_status === "human_reviewed" ? "badge ok" : "badge" }, EXPL_STATUS_AR[lt.explanation_status] || "")] : null),
         h("p", { class: "small muted" }, "آخر تحقق من المصدر الرسمي: ", lt.last_verified_at ? fmtDate(lt.last_verified_at) : "لم يُتحقق بعد", " · آخر مراجعة داخلية: ", fmtDate(lt.last_internal_review_at)),
@@ -640,6 +641,17 @@ function adoptedBox(m, current) {
     m.old_text === current ? null : h("details", {}, h("summary", {}, "النص السابق، للاطلاع وليس النص النافذ"), h("p", {}, m.old_text)));
 }
 
+// تعديل رسمي صدر ولم يدخل نص المكتبة: تنبيه بجانب المادة، والنص الجديد عند الطلب
+function newerBox(n) {
+  if (!n) return null;
+  const old = n.started && !["added", "grace"].includes(n.change);
+  return h("div", { class: "notice warn" }, h("strong", {}, n.what, ": "), `${n.instrument}، نُشر في ${fmtDate(n.published)}. `,
+    n.started ? "" : `يبدأ العمل به قرابة ${fmtDate(n.effective_on)}، والمعروض هنا هو المعمول به حتى ذلك الموعد. `, old ? "المعروض هنا هو النص السابق. " : "",
+    h("a", { href: n.source, target: "_blank", rel: "noopener noreferrer" }, "الصفحة الرسمية"),
+    n.new_text ? h("details", {}, h("summary", {}, n.change === "replaced" || n.change === "removed" ? "نص الإلغاء كما نُشر" : "نص التعديل كما نُشر"), h("p", { class: "pre" }, n.new_text)) : null,
+    n.also.map(newerBox));
+}
+
 async function pageSearch() {
   const inp = h("input", { type: "search", id: "sq", placeholder: "مثال: هل يحق للمؤجر إخراجي قبل نهاية العقد؟" });
   const out = h("div");
@@ -653,7 +665,7 @@ async function pageSearch() {
       out.replaceChildren(r.results.length ? h("div", {}, r.results.map((x) => h("div", { class: "cite" },
         h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo), approvalBadge(x.approval_mode)),
         statusNotice(x.legal_status, x.is_demo),
-        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text),
+        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text), newerBox(x.newer),
         x.match_reasons && x.match_reasons.length ? h("p", { class: "small muted" }, "سبب الظهور: ", x.match_reasons.join(" · ")) : null))) : h("div", { class: "notice warn" }, r.message),
         r.amended && r.amended.length ? h("section", {}, h("h2", {}, "مواد معدلة قد تخص سؤالك"), r.amended.map((m) => h("div", { class: "cite" }, h("a", { href: `#/doc/${m.document_id}?article=${m.article_id}` }, m.title, " — ", m.label), amendedBox(m, m.official_url)))) : null,
         state.me ? null : h("p", { class: "muted small" }, "الزوار يرون 5 نتائج. سجّل الدخول لنتائج أكثر."));
@@ -676,6 +688,7 @@ async function pageDoc(id, params) {
     render(
       h("p", { class: "muted small" }, h("a", { href: "#/library" }, "المكتبة"), " / ", d.title),
       h("h1", {}, d.title), statusNotice(d.legal_status, d.is_demo), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, d.legal_status === "repealed" ? h("div", { class: "notice bad" }, h("strong", {}, "ليس نافذاً: "), d.status_evidence || "أُلغيت هذه الوثيقة أو حلت محلها أخرى.") : STATUS_WARNINGS[d.approval_mode] ? h("div", { class: "notice warn" }, STATUS_WARNINGS[d.approval_mode]) : null,
+      newerBox(d.newer_document), d.newer_added.map(newerBox),
       hidden.length ? h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), `عُدلت ${hidden.length} من مواد هذه الوثيقة ولم يُدمج تعديلها آلياً، فلا تعتمد عليها الإجابات. يُعرض نصها القديم وبجانبه التعديل حيث توفرا: ${hidden.map((a) => a.label.replace("المادة ", "")).join("، ")}. راجعها في الرابط الرسمي.`) : null,
       h("div", { class: "card" }, h("dl", { class: "kv" },
         h("dt", {}, "النوع"), h("dd", {}, d.doc_type_ar), h("dt", {}, "الجهة المصدرة"), h("dd", {}, d.issuer), h("dt", {}, "الرقم"), h("dd", {}, d.doc_number || "—"),
@@ -694,7 +707,7 @@ async function pageDoc(id, params) {
             diffBox.replaceChildren(h("div", { class: "card diff" }, h("h3", {}, `مقارنة الإصدار ${r.old_version} بالإصدار ${r.new_version}`), r.ops.map((o) => h("div", { class: o.op }, o.op === "added" ? "+ " : o.op === "removed" ? "− " : "", o.text))));
           } }, "قارن بالإصدار السابق") : null)),
       diffBox,
-      h("div", { class: "card" }, d.articles.map((a) => h("div", { class: "article" + (a.id === target ? " target" : ""), id: `art-${a.id}` }, h("strong", {}, a.label), d.amended && d.amended[a.label] && hidden.includes(a) ? amendedBox(d.amended[a.label], d.official_url) : h("p", {}, a.text), d.adopted && d.adopted[a.label] ? adoptedBox(d.adopted[a.label], a.text) : null))),
+      h("div", { class: "card" }, d.articles.map((a) => h("div", { class: "article" + (a.id === target ? " target" : ""), id: `art-${a.id}` }, h("strong", {}, a.label), d.amended && d.amended[a.label] && hidden.includes(a) ? amendedBox(d.amended[a.label], d.official_url) : h("p", {}, a.text), d.adopted && d.adopted[a.label] ? adoptedBox(d.adopted[a.label], a.text) : null, newerBox(d.newer[a.label])))),
     );
     if (target) { const el = document.getElementById(`art-${target}`); if (el) el.scrollIntoView({ block: "center" }); }
   } catch (e) { render(errorBox(e)); }

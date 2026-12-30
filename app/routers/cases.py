@@ -352,7 +352,7 @@ def revoke_share(aid: int, user=Depends(current_user)):
 
 # ما يظهر في الرابط المشترك: نصوص المكتبة وما بُني عليها وحدها. كل ما قد يحمل كلام المستخدم أو مستنداته يبقى خارجها.
 _SHARED_KEYS = ("status", "domains", "classification", "parties", "assessment", "legal_texts", "options", "disclaimer", "demo_data_used",
-                "auto_approval_notice", "unverified_status_notice", "sole_unsettled_basis", "fallback_notice", "prediction_notice")
+                "auto_approval_notice", "unverified_status_notice", "newer_notice", "sole_unsettled_basis", "fallback_notice", "prediction_notice")
 
 
 @router.get("/shared/{token}")

@@ -122,6 +122,7 @@ th { color: var(--muted); font-weight: 600; }
 .amended-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .amended-cols > div { background: var(--surface-2); border-radius: var(--radius); padding: 10px 14px; min-width: 0; }
 .amended-cols p { white-space: pre-line; overflow-wrap: anywhere; }
+.notice .pre { white-space: pre-line; overflow-wrap: anywhere; }
 @media (max-width: 700px) { .amended-cols { grid-template-columns: 1fr; } }
 /* جداول طويلة على الجوال: كل صف بطاقة بدل تمرير أفقي */
 @media (max-width: 700px) {

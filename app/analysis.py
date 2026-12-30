@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from . import amended, arabic, article_guide, competence, library, plain_speech
+from . import amended, arabic, article_guide, competence, library, newer, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -210,6 +210,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         "last_internal_review_at": row["last_internal_review_at"], "source_name": row["source_name"],
         "is_demo": bool(row["is_demo"]), "approval_mode": row["approval_mode"],
         "approval_label": approval_label(row["approval_mode"]),
+        "newer": newer.of(row["official_url"], row["label"], row["text"]),
     }, None
 
 
@@ -567,6 +568,8 @@ def run_analysis(case: dict, user: dict) -> dict:
         result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". حالة نفاذ هذه النصوص غير محسومة، فلا نعدّها نافذة: "
                                               + "، ".join(sorted({lt["document_title"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
                                     "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
+    if note := newer.notice(legal_texts):
+        result["newer_notice"] = note
     if only_unsettled(legal_texts):
         result["sole_unsettled_basis"] = True
         result["summary"] += " كل النصوص التي وجدناها من وثائق غير محسومة النفاذ، فلا نثبت بها وحدها حكماً نافذاً."

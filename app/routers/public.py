@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import adoption, amended, analysis, library
+from .. import adoption, amended, analysis, library, newer
 from ..config import TERMS_VERSION, settings
 from ..llm import external_ai_info
 from ..db import q, q1, rows
@@ -77,7 +77,7 @@ def _slim(r: dict) -> dict:
                               "doc_type", "legal_status", "official_url", "last_verified_at", "is_demo", "domain_code", "score")} | {
         "approval_mode": r.get("approval_mode", "human"),
         "legal_status_ar": library.LEGAL_STATUS.get(r["legal_status"]), "doc_type_ar": library.DOC_TYPES.get(r["doc_type"]),
-        "match_reasons": r.get("match_reasons", [])}
+        "match_reasons": r.get("match_reasons", []), "newer": newer.of(r["official_url"], r["label"], r["text"])}
 
 
 @router.get("/library/documents")
@@ -123,6 +123,7 @@ def get_document(doc_id: int, version_id: int | None = None, user=Depends(option
         d["versions"] = [v for v in d["versions"] if v["review_status"] in ("approved", "superseded")]
     d["amended"] = amended.of_version(d["shown_version_id"])
     d["adopted"] = adoption.of_version(d["shown_version_id"])
+    d |= newer.of_document(d["official_url"], d["articles"]) if d["shown_version_id"] == d["current_version_id"] else {"newer": {}, "newer_added": [], "newer_document": None}
     return d
 
 
