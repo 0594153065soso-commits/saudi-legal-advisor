@@ -9,6 +9,7 @@ from ..db import q, q1, rows, tx
 from ..config import TERMS_VERSION, settings
 from ..security import (ROLE_LABELS, STAFF_ROLES, audit, check_login_allowed, clear_login_failures, current_user, decrypt, encrypt, hash_password, make_token, rate_limit, record_login_failure,
                         totp_new_secret, totp_verify, validate_password_strength, user_perms, verify_password)
+from ..services_route import saved_answers
 
 _NO_USER_HASH = hash_password("no-such-user")  # يُتحقق منها عند بريد غير مسجل، فيستوي زمن الرد
 
@@ -266,6 +267,7 @@ def export_data(user=Depends(current_user)):
     for c in cases:
         c["answers"] = rows(q("SELECT question, answer, created_at FROM case_answers WHERE case_id=?", (c["id"],)))
         c["analyses"] = [dict(a, result_json=json.loads(a["result_json"])) for a in rows(q("SELECT id, result_json, assessment, created_at FROM analyses WHERE case_id=?", (c["id"],)))]
+        c["procedure_answers"] = saved_answers(c["id"])
         c["files"] = []
         for f in q("SELECT id, filename, mime, size_bytes, extracted_text_enc, created_at, retention_until FROM user_files WHERE case_id=? AND owner_id=?", (c["id"], user["id"])):
             c["files"].append({"filename": f["filename"], "mime": f["mime"], "size_bytes": f["size_bytes"], "created_at": f["created_at"],

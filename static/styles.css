@@ -124,6 +124,27 @@ th { color: var(--muted); font-weight: 600; }
 .amended-cols p { white-space: pre-line; overflow-wrap: anywhere; }
 .notice .pre { white-space: pre-line; overflow-wrap: anywhere; }
 @media (max-width: 700px) { .amended-cols { grid-template-columns: 1fr; } }
+/* دليل الخدمات والإجراءات */
+.procedure { border-inline-start: 4px solid var(--accent); }
+.svc-options { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.svc-options .btn { justify-content: flex-start; text-align: start; font-weight: 500; }
+.svc-steps { list-style: none; padding: 0; margin: 0; counter-reset: st var(--from, 0); }
+.svc-steps li { counter-increment: st; position: relative; padding-inline-start: 42px; margin: 10px 0; }
+.svc-steps li::before { content: counter(st); position: absolute; inset-inline-start: 0; top: 2px; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-2); display: grid; place-items: center; font-weight: 700; color: var(--primary); }
+.svc-options h4 { grid-column: 1 / -1; margin: 10px 0 0; color: var(--muted); }
+.svc-options .btn { min-height: 44px; } .svc-options .btn[aria-pressed="true"] { outline: 3px solid var(--accent); outline-offset: -3px; }
+.svc-given li { margin: 4px 0; } .svc-given button.ref { min-height: 44px; min-width: 44px; }
+.procedure [tabindex="-1"] { scroll-margin-top: 80px; } .procedure [tabindex="-1"]:focus { outline: none; }
+.svc-dates { background: var(--surface-2); padding: 8px 12px; border-radius: 8px; }
+.svc-progress { display: grid; gap: 6px; margin: 10px 0; } .svc-progress progress { width: 100%; height: 10px; accent-color: var(--primary); }
+details.stage { border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
+details.stage > summary { padding: 12px 0; min-height: 44px; }
+details.stage.done > summary strong::after { content: " ✓"; color: var(--primary); }
+.stage-done { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; } .stage-done input { width: 22px; height: 22px; }
+.stage h4, .service h4 { margin: 16px 0 4px; color: var(--muted); }
+.service details, .point details { margin: 8px 0; }
+.service summary, .point summary { cursor: pointer; }
+.point { border-bottom: 1px solid var(--line); padding: 6px 0; }
 /* جداول طويلة على الجوال: كل صف بطاقة بدل تمرير أفقي */
 @media (max-width: 700px) {
   table.stack thead { display: none; }

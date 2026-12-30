@@ -1,0 +1,190 @@
+{
+ "code": "lawsuit",
+ "title": "صحيفة دعوى",
+ "authority": "وزارة العدل",
+ "platform": "ناجز",
+ "service_url": "https://najiz.sa/applications/courts/lawsuits-requests",
+ "notes": [
+  "آخر زر يسميه الدليل المصوّر «إرسال الطلب»، وتسميه صفحة الخدمة «تقديم الطلب»."
+ ],
+ "sources": [
+  {
+   "key": "page",
+   "title": "صفحة خدمة «صحيفة دعوى» — وزارة العدل",
+   "url": "https://www.moj.gov.sa/ar/eServices/Pages/928b8f02-19a7-482b-ba0e-29a151d9a900.aspx",
+   "kind": "page",
+   "published": "آخر تعديل: 14 جمادى الثانية 1448",
+   "captured_on": "2026-12-30",
+   "method": "نُسخ النص من الصفحة",
+   "evidence": "lawsuit-page.txt"
+  },
+  {
+   "key": "guide",
+   "title": "دليل خدمة «صحيفة الدعوى» (PDF) — وزارة العدل",
+   "url": "https://www.moj.gov.sa/sites/knowledgebase/Documents02/CRM_CCTS_e1b27558-f62b-4e9a-9927-710370aca03e.pdf",
+   "kind": "guide",
+   "published": "ملف مؤرخ في 31 أغسطس 2026",
+   "captured_on": "2026-12-30",
+   "method": "نُقل من صور صفحات الدليل",
+   "sha256": "c4b5bf024fd1df334f31de0abb6acec54789c750daf45cbc0db9cffe7a84441c",
+   "evidence": "lawsuit-guide.txt"
+  }
+ ],
+ "items": [
+  {
+   "kind": "about",
+   "text": "خدمة الكترونية تتيح للمستفيد رفع دعوى في إحدى المحاكم (العامة، الجزائية، الحقوقية، التجارية، الأحوال الشخصية، العمالية)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تسجيل الدخول لبوابة ناجز",
+   "source": "guide",
+   "page": 2
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار جميع الخدمات الإلكترونية",
+   "source": "guide",
+   "page": 3
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار باقة القضاء",
+   "source": "guide",
+   "page": 3
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الدخول على خدمة \"صحيفة الدعوى\"",
+   "source": "guide",
+   "page": 3
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار تقديم طلب جديد",
+   "source": "guide",
+   "page": 4
+  },
+  {
+   "kind": "step",
+   "stage": "تصنيف الدعوى",
+   "text": "اختيار التصنيف الرئيسي والفرعي ونوع الدعوى والتعهد بإدخال البيانات الصحيحة",
+   "source": "guide",
+   "page": 4
+  },
+  {
+   "kind": "step",
+   "stage": "تصنيف الدعوى",
+   "text": "الضغط على أيقونة التالي",
+   "source": "guide",
+   "page": 5
+  },
+  {
+   "kind": "step",
+   "stage": "أطراف الدعوى",
+   "text": "إضافة بيانات المدعين والمدعى عليهم",
+   "source": "guide",
+   "page": 5
+  },
+  {
+   "kind": "step",
+   "stage": "أطراف الدعوى",
+   "text": "اختيار أحد الخيارات المتاحة لإضافة بيانات أطراف الدعوى",
+   "source": "guide",
+   "page": 6
+  },
+  {
+   "kind": "step",
+   "stage": "أطراف الدعوى",
+   "text": "اختيار نوع طرف الدعوى ثم إكمال تعبئة البيانات المطلوبة",
+   "source": "guide",
+   "page": 6
+  },
+  {
+   "kind": "step",
+   "stage": "موضوع الدعوى والإرسال",
+   "text": "تعبئة بيانات موضوع الدعوى المطلوبة -حسب نوع الدعوى-",
+   "source": "guide",
+   "page": 7
+  },
+  {
+   "kind": "step",
+   "stage": "موضوع الدعوى والإرسال",
+   "text": "إضافة المرفقات المطلوبة -حسب نوع الدعوى- ثم إرسال الطلب",
+   "source": "guide",
+   "page": 7
+  },
+  {
+   "kind": "condition",
+   "text": "وجود هوية وطنية، إقامة نظامية، هوية زائر، هوية معتمر.",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "وكالة سارية المفعول تتضمن بند المرافعة في حال كان مقدم الطلب وكيلاً عن المستفيد.",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "صك ولاية ساري المفعول في حال كان مقدم الطلب ولياً على المستفيد.",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "العنوان الوطني.",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "هوية المدعي والمدعى عليه.",
+   "source": "page"
+  },
+  {
+   "kind": "document",
+   "text": "قد يلزم تقديم مستندات داعمة",
+   "source": "page"
+  },
+  {
+   "kind": "know",
+   "text": "يجب معرفة هوية المدعى عليه حتى يتمكن المستفيد من تقديم الدعوى",
+   "source": "page"
+  },
+  {
+   "kind": "after",
+   "text": "تتيح الخدمة تنبيه استباقي باشعار المستفيد إلكترونياً برسالة نصية تتضمن تفاصيل جلسة القضية، بما في ذلك رقم القضية وتاريخها ووقت انعقادها",
+   "source": "page",
+   "excerpt": true
+  },
+  {
+   "kind": "after",
+   "text": "الخدمة لا تتطلب زيارة المحكمة إلا إذا طلب من المستفيد مراجعة المحكمة عبر رسالة نصية",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "تطبيق ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "منصة ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "duration",
+   "text": "5 أيام",
+   "source": "page"
+  },
+  {
+   "kind": "fee",
+   "text": "مجانية",
+   "source": "page"
+  }
+ ]
+}
