@@ -26,6 +26,7 @@
 | GET | `/api/sources` | المكتبة والمحتوى العام |
 | GET | `/api/library/search` | المكتبة والمحتوى العام |
 | GET | `/api/services` | دليل الخدمات والإجراءات |
+| GET | `/api/services/undocumented` | ما لم نوثقه، مع جهته الرسمية. لا خطوات فيه |
 | GET | `/api/services/{code}` | دليل الخدمات والإجراءات |
 | POST | `/api/services/ask` | دليل الخدمات والإجراءات |
 | GET | `/api/cases/{case_id}/procedure` | دليل الخدمات والإجراءات |

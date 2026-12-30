@@ -1,0 +1,116 @@
+{
+ "code": "claim_notice",
+ "title": "إخطار مطالبة مالية",
+ "authority": "وزارة العدل",
+ "platform": "ناجز",
+ "service_url": "https://new.najiz.sa/applications/jtp/requests/financial-claim",
+ "notes": [
+  "شرط «صفة المفوض النظامي للشركات» منقول كما هو، والصفحة لا تبيّن تفصيله للأفراد."
+ ],
+ "sources": [
+  {
+   "key": "page",
+   "title": "صفحة خدمة «إخطار مطالبة مالية» — وزارة العدل",
+   "url": "https://www.moj.gov.sa/ar/eServices/Pages/ad18e66a-379c-405a-b449-a431cfb61872.aspx",
+   "kind": "page",
+   "published": "آخر تعديل: 7 جمادى الأولى 1448",
+   "captured_on": "2026-12-30",
+   "method": "نُسخ النص من الصفحة، وطوبقت بصمته",
+   "evidence": "claim_notice-page.txt"
+  }
+ ],
+ "items": [
+  {
+   "kind": "about",
+   "text": "خدمة الكترونية تتيح للمستفيد إخطار أحد طرفي العلاقة التعاقدية بطلب الوفاء بالتزاماته التعاقدية، طبقاً لمتطلبات نظام المحاكم التجارية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تسجيل الدخول في ناجز أفراد بحساب النفاذ الوطني",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار جميع الخدمات الإلكترونية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار باقة (التبليغ العدلي)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الدخول إلى خدمة (إخطار مطالبة مالية)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الضغط على أيقونة (تقديم طلب جديد)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "إدخال البيانات المطلوبة",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "الضغط على أيقونة (التأكيد والدفع)",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "صفة المفوض النظامي للشركات",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "دفع رسوم الخدمة",
+   "source": "page"
+  },
+  {
+   "kind": "document",
+   "text": "لايوجد مستندات مطلوبة",
+   "source": "page"
+  },
+  {
+   "kind": "know",
+   "text": "إخطار مطالبة مالية هو متطلب لرفع قضية في المحاكم التجارية كما في نظام المحاكم التجارية المادة التاسعة عشر",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "ناجز أعمال",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "تطبيق توكلنا",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "منصة ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "duration",
+   "text": "فورية",
+   "source": "page"
+  },
+  {
+   "kind": "fee",
+   "text": "132.25 ريال سعودي",
+   "source": "page"
+  }
+ ]
+}

@@ -1,0 +1,137 @@
+{
+ "code": "end_enforcement",
+ "title": "إنهاء طلب التنفيذ",
+ "authority": "وزارة العدل",
+ "platform": "ناجز",
+ "service_url": "https://najiz.sa/applications/iExecution",
+ "notes": [],
+ "sources": [
+  {
+   "key": "page",
+   "title": "صفحة خدمة «إنهاء طلب التنفيذ» — وزارة العدل",
+   "url": "https://www.moj.gov.sa/ar/eServices/Pages/152ff72e-0c8d-42b2-9f16-3f81e5cf38d2.aspx",
+   "kind": "page",
+   "published": "آخر تعديل: 17 ربيع الأول 1448",
+   "captured_on": "2026-12-30",
+   "method": "نُسخ النص من الصفحة، وطوبقت بصمته",
+   "evidence": "end_enforcement-page.txt"
+  }
+ ],
+ "items": [
+  {
+   "kind": "about",
+   "text": "خدمة الكترونية تتيح للمستفيد (طالب التنفيذ) تقديم طلب إنهاء السند التنفيذي بسبب الصلح أو التنازل، أو غيره من أسباب الإنهاء",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تسجيل الدخول إلى بوابة ناجز بحساب النفاذ الوطني",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار جميع الخدمات الإلكترونية",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار باقة (التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الدخول إلى خدمة (خدمة طلب إنهاء طلب التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الضغط على أيقونة (تقديم طلب جديد)",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار طلب التنفيذ المُراد إنهاء سنده",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "الضغط على إنهاء السند التنفيذي",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تحديد السبب",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "حفظ وإرسال",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تأكيد إنهاء الطلب",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "وكالة سارية المفعول، في حال كان مقدم الطلب وكيلًا عن المستفيد أو من ضمن أطراف الطلب في طلب التنفيذ",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "صك ولاية ساري المفعول، في حال كان مقدم الطلب وليًا على المستفيد",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "حالة الطلب (قيد التنفيذ) أو (تم التنفيذ)",
+   "source": "page"
+  },
+  {
+   "kind": "document",
+   "text": "لايوجد مستندات مطلوبة",
+   "source": "page"
+  },
+  {
+   "kind": "know",
+   "text": "أن يكون مقدم الطلب طالب التنفيذ أو وكيل عنه أو بالنيابة عن جهة اعتبارية",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "تطبيق ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "منصة توكلنا",
+   "source": "page"
+  },
+  {
+   "kind": "channel",
+   "text": "منصة ناجز",
+   "source": "page"
+  },
+  {
+   "kind": "duration",
+   "text": "فورية",
+   "source": "page"
+  },
+  {
+   "kind": "fee",
+   "text": "مجانية",
+   "source": "page"
+  }
+ ]
+}

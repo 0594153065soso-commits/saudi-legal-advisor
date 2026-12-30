@@ -17,7 +17,12 @@ from .db import q, q1, rows, tx
 
 log = logging.getLogger("sla")
 DATA = Path(__file__).parent / "services_data"
-OFFICIAL_HOSTS = {"www.moj.gov.sa", "najiz.sa", "www.uqn.gov.sa"}
+OFFICIAL_HOSTS = {"www.moj.gov.sa", "najiz.sa", "new.najiz.sa", "taswya.najiz.sa", "taradhi.moj.gov.sa", "srem.moj.gov.sa", "www.uqn.gov.sa",
+                  "www.hrsd.gov.sa", "es.hrsd.gov.sa", "mc.gov.sa"}
+GROUPS = {"المطالبة بالحق": ("lawsuit", "enforcement", "claim_notice", "reconciliation", "end_enforcement"),
+          "من عليه مطالبة أو دعوى": ("defence_memo", "memo", "objection", "settlement", "payment_proof", "postpone", "bankruptcy"),
+          "الوكالات والتركات والعقار": ("agency", "heirs", "property_transfer"),
+          "العمل والتجارة": ("labour_settlement", "commercial_report")}
 STALE_DAYS = 90
 KINDS = ("about", "step", "condition", "document", "know", "fee", "duration", "channel", "after", "basis")
 CHECK_STATUS = {"verified": "طابقت المصدر الرسمي", "changed": "تغيّرت لدى الجهة", "unreachable": "تعذر التحقق منها"}
@@ -33,14 +38,17 @@ def _flat(text: str) -> str:
 
 
 # عناوين صفحة الخدمة. الرسم والمدة والقناة لا تُقبل إلا من تحت عنوانها
-SECTIONS = {"fee": "رسوم الخدمة", "duration": "مدة تنفيذ الخدمة", "channel": "قنوات تقديم الخدمة"}
-COMPLETE = ("شروط الخدمة", "المستندات المطلوبة", "يجب أن تعرف", "قنوات تقديم الخدمة")
-HEADINGS = {*SECTIONS.values(), *COMPLETE, "الخطوات"}
+SECTIONS = {"fee": ("رسوم الخدمة",), "duration": ("مدة تنفيذ الخدمة", "مدة الخدمة"), "channel": ("قنوات تقديم الخدمة", "قنوات الخدمة")}
+COMPLETE = ("شروط الخدمة", "شروط الاستخدام", "الشروط", "المستندات المطلوبة", "يجب أن تعرف", "قنوات تقديم الخدمة", "قنوات الخدمة")
+STEPS = "الخطوات"
+HEADINGS = {*(h for names in SECTIONS.values() for h in names), *COMPLETE, STEPS}
+NOT_CONTENT = {"فيديو خطوات الوصول للخدمة", "لا توجد معلومات مضافة لهذا القسم حالياً.", "لايوجد", "لا يوجد"}
+MARK = re.compile(r"^(?:•|\.|\d+-)\s*")  # علامة التعداد في الصفحة، لا من النص
 FIGURE = "كما هو موضح في الشكل التالي"  # إشارة إلى صورة لا نعرضها
 
 
 def _lines(text: str) -> list[str]:
-    return [ln for x in text.splitlines() if (ln := _flat(x).removesuffix(FIGURE).strip())]
+    return [ln for x in text.splitlines() if (ln := MARK.sub("", _flat(x)).removesuffix(FIGURE).strip())]
 
 
 def _section(lines: list[str], heading: str) -> list[str]:
@@ -48,7 +56,7 @@ def _section(lines: list[str], heading: str) -> list[str]:
         return []
     rest = lines[lines.index(heading) + 1:]
     body = rest[:next((n for n, x in enumerate(rest) if x in HEADINGS), len(rest))]
-    return body[:1] if heading in (SECTIONS["fee"], SECTIONS["duration"]) else body
+    return body[:1] if heading in SECTIONS["fee"] + SECTIONS["duration"] else body
 
 
 def _find(item: dict, lines: list[str]) -> int:
@@ -86,6 +94,8 @@ def problems(service: dict, evidence: dict[str, str]) -> list[str]:
                 out.append(f"{key}: تاريخ التحقق في المستقبل")
         except (KeyError, ValueError):
             out.append(f"{key}: لا تاريخ تحقق صحيحاً")
+        if not s.get("published"):
+            out.append(f"{key}: بلا تاريخ نشر أو تعديل، فلا نصفه بالحديث")
         if s["kind"] == "guide" and not s.get("sha256"):
             out.append(f"{key}: ملف بلا بصمة")
     if not any(i["kind"] == "step" for i in service["items"]):
@@ -107,7 +117,7 @@ def problems(service: dict, evidence: dict[str, str]) -> list[str]:
             text = _page(text, i["page"])
         lines = _lines(text)
         at = _find(i, lines)
-        if i["kind"] in SECTIONS and i["text"].strip() and (i.get("excerpt") or _find(i, _section(lines, SECTIONS[i["kind"]])) < 0):
+        if i["kind"] in SECTIONS and i["text"].strip() and (i.get("excerpt") or all(_find(i, _section(lines, h)) < 0 for h in SECTIONS[i["kind"]])):
             out.append(f"{where}: النص {'غير موجود في مصدره' if at < 0 else 'ليس تحت عنوانه في المصدر'}")
         elif at < 0:
             part = _flat(i["text"]) and any(_flat(i["text"]) in x for x in lines) and not i.get("excerpt")
@@ -119,13 +129,14 @@ def problems(service: dict, evidence: dict[str, str]) -> list[str]:
                 if spot <= last.get(src["key"], (-1, -1)):
                     out.append(f"{where}: الخطوة بغير ترتيب المصدر")
                 last[src["key"]] = spot
-    # ما في الدليل الرسمي وشروط الصفحة يُنقل كله، فإسقاط خطوة خطأ كاختراعها
+    # ما في الدليل الرسمي وشروط الصفحة يُنقل كله، فإسقاط خطوة خطأ كاختراعها. وخطوات الصفحة كذلك إن لم يكن معها دليل
+    required = COMPLETE if any(s["kind"] == "guide" for s in sources.values()) else (*COMPLETE, STEPS)
     for key, src in sources.items():
         text = evidence.get(key, "")
         if src["kind"] == "guide":
             need = {(int(p), x) for p in re.findall(r"\[صفحة (\d+)\]", text) for x in _lines(_page(text, int(p)))}
         else:
-            need = {(None, x) for h in COMPLETE for x in _section(_lines(text), h)}
+            need = {(None, x) for h in required for x in _section(_lines(text), h) if x not in NOT_CONTENT}
         out += [f"{key}: سطر رسمي لم يُنقل: {x[:60]}" for _, x in sorted(need - used.get(key, set()), key=lambda t: (t[0] or 0, t[1]))]
     return out
 
@@ -199,7 +210,9 @@ def freshness(code: str) -> dict:
 
 
 def listing() -> list[dict]:
-    return [{**r, "freshness": freshness(r["code"])} for r in rows(q("SELECT code, title, authority, platform, service_url FROM services ORDER BY title"))]
+    order = {code: (n, group) for n, (group, code) in enumerate((g, c) for g, codes in GROUPS.items() for c in codes)}
+    found = rows(q("SELECT code, title, authority, platform, service_url FROM services"))
+    return [{**r, "group": order.get(r["code"], (0, "أخرى"))[1], "freshness": freshness(r["code"])} for r in sorted(found, key=lambda r: order.get(r["code"], (99, ""))[0])]
 
 
 def detail(code: str, staff: bool = False) -> dict | None:

@@ -1,0 +1,114 @@
+{
+ "code": "commercial_report",
+ "title": "بلاغ تجاري",
+ "authority": "وزارة التجارة",
+ "platform": "تطبيق بلاغ تجاري",
+ "service_url": "https://mc.gov.sa/ar/Pages/MobileApps.aspx",
+ "notes": [],
+ "sources": [
+  {
+   "key": "page",
+   "title": "صفحة خدمة «إستقبال بلاغ تجاري» — وزارة التجارة",
+   "url": "https://mc.gov.sa/ar/eservices/Pages/ServiceDetails.aspx?sID=55",
+   "kind": "page",
+   "published": "آخر تعديل: 15 سبتمبر 2026",
+   "captured_on": "2026-12-30",
+   "method": "نُسخ النص من الصفحة",
+   "evidence": "commercial_report-page.txt"
+  }
+ ],
+ "items": [
+  {
+   "kind": "about",
+   "text": "خدمة إلكترونية تقدمها وزارة التجارة، تتيح للمستفيدين تقديم بلاغ تجاري - والاستعلام - ومتابعة حالة البلاغ . إلكترونيًا دون الحاجة إلى مراجعة فروع الوزارة.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "الضغط على إبدأ الخدمة.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تحميل تطبيق بلاغ تجاري.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "تسجيل الدخول عبر نفاذ الوطني.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "الدخول إلى الخدمة",
+   "text": "اختيار بلاغ جديد .",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تحديد نوع البلاغ اذا كان متجر الكتروني او محل تجاري.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "في حال كان البلاغ على متجر الكتروني يتم تحديد اذا كان موثوق في منصة المركز السعودي للتنافسية والأعمال او لدى المتجر سجل تجاري.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تحديد نوع المخالفة.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تعبئة بيانات المنشأة.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "تعبئة وصف البلاغ واسم السلعة .",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "ارفاق المستندات المطلوبة حسب نوع البلاغ.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "الموافقة والاقرار.",
+   "source": "page"
+  },
+  {
+   "kind": "step",
+   "stage": "تعبئة الطلب وإرساله",
+   "text": "اختيار تقديم بلاغ.",
+   "source": "page"
+  },
+  {
+   "kind": "condition",
+   "text": "ارفاق المسنتدات المطلوبة للبلاغ",
+   "source": "page"
+  },
+  {
+   "kind": "duration",
+   "text": "7 أيام عمل",
+   "source": "page"
+  },
+  {
+   "kind": "fee",
+   "text": "مجانية",
+   "source": "page"
+  }
+ ]
+}

@@ -22,8 +22,11 @@ const ok = (cond, what) => { console.log(cond ? "✓" : "✗", what); if (!cond)
     await page.goto(`${base}/#/services`); await page.waitForSelector("#svc-text");
     await ask("أنا كفيل وصاحبي ما سدد القرض"); await page.waitForSelector("#svcq");
     ok((await page.locator("#svcq").innerText()).includes("لك أم عليك"), say("أول سؤال: لمن المبلغ"));
-    await pick("عليّ: يُطلب مني سداده، أو أنا كفيل فيه");
-    ok(await focused("svcr") && await page.locator("#svc-out details.stage").count() === 0, say("من عليه المبلغ لا يرى خطوات من يطالب"));
+    await pick("عليّ: يُطلب مني السداد أو التنفيذ، أو أنا كفيل");
+    await pick("طلب تنفيذ أو أمر من محكمة التنفيذ");
+    await page.locator(".svc-options").getByRole("button", { name: "سددته أو سددت بعضه خارج المحكمة", exact: true }).click();
+    ok(await focused("svcr") && await page.locator("#svc-out details.stage").count() > 1 && (await page.locator("#svc-out").innerText()).includes("إثبات السداد"), say("من عليه المبلغ يرى خدمته هو"));
+    await fits("خطوات من عليه المبلغ");
 
     await ask("سلفت شخصاً 50 ألف ريال ولم يرجعها"); await page.waitForSelector("#svcq");
     await pick("لي: أريد أن يصلني"); ok(await focused("svcq"), say("التركيز ينتقل إلى السؤال التالي"));
@@ -38,10 +41,20 @@ const ok = (cond, what) => { console.log(cond ? "✓" : "✗", what); if (!cond)
     await ask("كيف اقدم رد على دعوى"); await page.waitForFunction(() => (document.querySelector("#svcq") || {}).innerText?.includes("دعوى جديدة"));
     ok(await page.locator("#svc-out details.stage").count() === 0, say("من يرد على دعوى يُسأل قبل أي خطوة"));
     await pick("الدعوى مرفوعة عليّ وأريد الرد أو المتابعة");
-    ok(await focused("svcr") && await page.locator("#svc-out details.stage").count() === 0, say("المدعى عليه لا يرى خطوات رفع دعوى"));
+    await page.locator(".svc-options").getByRole("button", { name: "لم تُعقد الجلسة الأولى بعد", exact: true }).click();
+    ok(await focused("svcr") && (await page.locator("#svc-out").innerText()).includes("مذكرة الدفاع الأولى"), say("المدعى عليه يرى مذكرة الدفاع لا رفع الدعوى"));
+
+    await ask("وصلني إخطار مطالبة مالية"); await page.waitForFunction(() => (document.querySelector("#svcq") || {}).innerText?.includes("ينطبق عليك"));
+    ok(await page.locator("#svc-out details.stage").count() === 0, say("خدمة طُلبت باسمها: سؤال قبل الخطوات"));
+    await page.locator(".svc-options").getByRole("button", { name: "وصلني إخطار يطالبني أنا", exact: true }).click();
+    ok(await focused("svcr") && !(await page.locator("#svc-out").innerText()).includes("أرسل إخطار") && (await page.locator("#svcr").innerText()).includes("منصة التسوية"), say("من وصله الإخطار لا يرى خطوات إرساله"));
+    await fits("نتيجة الطرف الآخر");
 
     await ask("أبغى أجدد رخصة القيادة"); await page.waitForSelector("#svcm");
     ok(await page.locator("#svc-out details.stage").count() === 0 && (await page.locator("#svcm").innerText()).includes("لا نخمّن"), say("خدمة غير موثقة: لا خطوات"));
+    ok(await page.locator("#svc-out .svc-authorities a[href^='https://www.absher.sa']").count() === 1, say("خدمة غير موثقة: رابط الجهة الرسمية"));
+    ok(await page.getByRole("heading", { name: "ما لم نوثقه بعد" }).count() === 1, say("قائمة ما لم يوثق"));
+    await fits("القائمة");
 
     await page.goto(`${base}/#/services/enforcement`); await page.waitForSelector("details.stage");
     const stages = page.locator("details.stage"), n = await stages.count();

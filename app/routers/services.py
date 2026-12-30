@@ -1,9 +1,9 @@
 """واجهة دليل الخدمات والإجراءات. الاستشارة العامة لا تُحفظ، وإجابات القضية تُحفظ منفصلة عن أسئلة التحليل القانوني."""
 import json
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from .. import arabic, services_guide, services_route
 from ..db import q1, tx
@@ -18,6 +18,12 @@ def services():
     return services_guide.listing()
 
 
+@router.get("/services/undocumented")
+def undocumented():
+    """ما لم نوثقه، مع جهته الرسمية. لا خطوات فيه."""
+    return services_route.undocumented()
+
+
 @router.get("/services/{code}")
 def service(code: str):
     s = services_guide.detail(code)
@@ -26,10 +32,19 @@ def service(code: str):
     return s
 
 
+def _topic(v: str) -> str:
+    if v not in services_route.TOPICS:
+        raise ValueError("موضوع غير معروف")
+    return v
+
+
+Topic = Annotated[str, AfterValidator(_topic)]
+
+
 class AskIn(BaseModel):
     text: str = Field(default="", max_length=8000)
-    answers: dict[str, str] = Field(default_factory=dict, max_length=10)
-    topic: Literal["money_claim", "enforcement", "lawsuit"] | None = None
+    answers: dict[str, str] = Field(default_factory=dict, max_length=30)
+    topic: Topic | None = None
 
 
 @router.post("/services/ask")
@@ -38,8 +53,8 @@ def ask(body: AskIn):
 
 
 class ProcedureIn(BaseModel):
-    answers: dict[str, str] = Field(default_factory=dict, max_length=10)
-    topic: Literal["money_claim", "enforcement", "lawsuit"] = "money_claim"
+    answers: dict[str, str] = Field(default_factory=dict, max_length=30)
+    topic: Topic = "money_claim"
 
 
 @router.get("/cases/{case_id}/procedure")
