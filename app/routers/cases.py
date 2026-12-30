@@ -368,9 +368,10 @@ def shared(token: str):
         raise HTTPException(404, "الرابط غير صالح أو منتهي")
     full = merge_reviewed_explanations(data["aid"], json.loads(a["result_json"]))
     res = {k: full[k] for k in _SHARED_KEYS if k in full}
-    # حقوق كل طرف كما في النصوص، دون بيان أيهم صاحب التقرير ولا تقييم موقفه
+    # حقوق كل طرف كما في النصوص، دون بيان أيهم صاحب التقرير ولا تقييم موقفه. ترتيب التقرير يبدأ بطرف صاحبه، فيُرتب هنا ترتيباً ثابتاً
     parties = full.get("parties") or {}
-    res["parties"] = {"groups": [{k: v for k, v in g.items() if k != "is_user"} for g in parties.get("groups") or []],
+    res["parties"] = {"groups": [{k: v for k, v in g.items() if k != "is_user"} for g in sorted(parties.get("groups") or [], key=lambda g: g["party"])
+                                 if g["rights"] or g["obligations"]],
                       "unattributed": parties.get("unattributed") or []}
     names = "، ".join(d["name_ar"] for d in res.get("domains", []))
     res["summary"] = "نصوص نظامية متصلة بموضوع" + (f" في مجال: {names}." if names else ".")

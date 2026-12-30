@@ -2,10 +2,13 @@
 import base64
 import hashlib
 import hmac
+import logging
 import os
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -14,6 +17,8 @@ from fastapi import Depends, HTTPException, Request
 
 from .config import settings
 from .db import q1, tx
+
+log = logging.getLogger("sla")
 
 ROLES = ["individual", "pro", "lawyer", "company", "content_manager", "reviewer", "admin"]
 
@@ -157,6 +162,30 @@ def audit(actor_id: int | None, action: str, target: str, details: str = ""):
         c.execute("INSERT INTO audit_log(actor_id, action, target, details) VALUES (?,?,?,?)", (actor_id, action, target, details[:500]))
 
 
+_background = ThreadPoolExecutor(1, thread_name_prefix="audit")
+
+
+def _write_audit(action: str, target: str, details: str) -> None:
+    try:
+        conn = sqlite3.connect(settings.db_path, timeout=2)  # اتصال مستقل: لا ينتظر قفل التطبيق ولا يحجزه
+        try:
+            with conn:
+                conn.execute("INSERT INTO audit_log(action, target, details) VALUES (?,?,?)", (action, target, details[:500]))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        log.error("تعذر تسجيل الخطأ في سجل التنبيهات")
+
+
+def audit_in_background(action: str, target: str, details: str = "") -> None:
+    _background.submit(_write_audit, action, target, details)
+
+
+def flush_background_audit() -> None:
+    """ينتظر ما أُرسل قبله."""
+    _background.submit(lambda: None).result()
+
+
 # ---------- قفل محاولات الدخول ----------
 MAX_LOGIN_FAILURES = 10
 LOGIN_LOCK_SECONDS = 15 * 60
@@ -178,6 +207,9 @@ def record_login_failure(email: str) -> None:
         c.execute("DELETE FROM login_failures WHERE last_at < ?", (now - LOGIN_LOCK_SECONDS,))
         c.execute("INSERT INTO login_failures(email_hash, failures, last_at) VALUES (?,1,?) "
                   "ON CONFLICT(email_hash) DO UPDATE SET failures=failures+1, last_at=excluded.last_at", (_email_key(email), now))
+        locked = c.execute("SELECT failures FROM login_failures WHERE email_hash=?", (_email_key(email),)).fetchone()[0] == MAX_LOGIN_FAILURES
+    if locked:
+        audit(None, "auth.locked", f"login:{_email_key(email)[:12]}")  # بصمة لا بريد
 
 
 def clear_login_failures(email: str) -> None:

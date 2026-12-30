@@ -90,6 +90,7 @@
 | POST | `/api/admin/domains` | الإدارة |
 | POST | `/api/admin/users/{uid}/reset-password` | الإدارة |
 | GET | `/api/admin/readiness` | الإدارة |
+| GET | `/api/admin/alerts` | تنبيهات التشغيل خلال 24 ساعة (سجل التدقيق) |
 | POST | `/api/feedback/preview`، `/api/feedback` | مستخدم مسجل، و`PILOT_MODE` مفعّل |
 | GET, DELETE | `/api/admin/pilot`، `/api/admin/pilot.csv`، `/api/admin/pilot/{id}` | الإدارة |
 | GET | `/api/admin/library-status` | الإدارة |

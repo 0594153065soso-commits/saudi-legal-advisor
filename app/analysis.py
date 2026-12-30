@@ -51,13 +51,33 @@ def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, f
     return meant.text, topics, meant.closeness
 
 
+# دين بين أفراد: التحويل البنكي وسيلة دفع لا طرف في النزاع، وصفة الطرفين لا تجعل السلفة معاملة تجارية.
+# لا يُستبعد مجال إلا إذا ذُكر شخص تربطه بالسائل صلة ولم يُذكر ممول أو تجارة: عند الشك يبقى المجال
+_WORD = r"(?<!\w)[وف]?(?:لل|[بلك]?(?:ال)?)"
+PERSONAL_DEBT_RX = re.compile(_WORD + r"(?:سلف(?!ا(?!\w))|تسلف|استلف|اقرض|داين|استدان|دينت|قرض حسن)\w*")
+PERSON_RX = re.compile(r"(?<!\w)[وف]?[بلك]?(?:صاحب|صديق|خوي|رفيق|قريب|زميل|(?<!حساب )جار|اخو?|اخت|عم|خال|نسيب|زوج|زوجت|ابو|ام|ولد|ابن)(?:ي|تي|يه|نا)(?!\w)"
+                       r"|(?<!\w)[وفبل]?(?:شخص|صديق|قرض حسن|ابن عم|ولد عم)(?!\w)")
+LENDER_RX = re.compile(_WORD + r"(?:بنك|بنوك|مصرف|مصارف|تمويل|ممول|ائتمان|ايتمان|بطاق(?:ه|ات|ت\w+)|ايتمانيه|فيزا|قسط|اقساط|اهلي|راجحي|انماء|ساب|سامبا|امكان|تقسيط|تمارا|تابي)(?!\w)")
+TRADE_RX = re.compile(_WORD + r"(?:تاجر|تجار\w*|شرك[هات]\w*|شريك\w*|شركاء|شركايي|موسس\w*|محل|محلات|مشروع\w*|مضارب\w*|استثمار\w*|ارباح|راس مال|بضاع\w*|مصنع|مقاول\w*|مورد\w*|توريد|فاتور\w*|فواتير|شيك\w*|كمبيال\w*|سند\w*)(?!\w)")
+
+
+def _personal_debt_excludes(norm: str) -> set[str]:
+    """المجالات التي لا يدل عليها دين بين أفراد ما لم يُذكر ممول أو تجارة أو ورقة تجارية."""
+    if not (PERSONAL_DEBT_RX.search(norm) and PERSON_RX.search(norm)):
+        return set()
+    return ({"banking"} if not LENDER_RX.search(norm) else set()) | ({"commerce"} if not TRADE_RX.search(norm) else set())
+
+
 def classify(text: str) -> list[dict]:
     text, topics, _ = read_question(text)
     toks = set(arabic.tokens(text, expand=True))
     norm = arabic.normalize(text)
     law_domains = library.domains_of([law for t in topics for law in t.laws if t.pattern is None][:3])
+    excluded = _personal_debt_excludes(norm)
     out = []
     for d in q("SELECT code, name_ar, keywords, parent_id FROM domains WHERE parent_id IS NULL"):
+        if d["code"] in excluded:
+            continue
         kws = [k.strip() for k in d["keywords"].split(",") if k.strip()]
         score = 0
         for k in kws:

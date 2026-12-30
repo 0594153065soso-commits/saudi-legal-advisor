@@ -8,10 +8,17 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+try:
+    from app import config  # noqa: E402, F401  يقرأ ملف .env نفسه الذي يقرؤه الخادم
+except Exception:  # noqa: BLE001  حزم التطبيق غير مثبتة أو إعداد خاطئ: لا حاجة للنسخة بها، وملف .env قُرئ قبلها
+    pass
+
 
 def main() -> None:
-    db = Path(os.environ.get("DATABASE_PATH", "./data/app.db"))
-    storage = Path(os.environ.get("STORAGE_DIR", "./data/files"))
+    db = Path(os.environ.get("DATABASE_PATH", ROOT / "data" / "app.db"))
+    storage = Path(os.environ.get("STORAGE_DIR", ROOT / "data" / "files"))
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "./backups")
     if not db.is_file():
         raise SystemExit(f"لا توجد قاعدة بيانات في {db}")
@@ -41,6 +48,13 @@ def main() -> None:
     finally:
         copy.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
+    try:  # يعرف منه المدير عمر آخر نسخة. النسخة صحيحة وإن تعذر التسجيل
+        live = sqlite3.connect(db, timeout=10)
+        with live:
+            live.execute("INSERT INTO audit_log(action, target, details) VALUES ('backup.done', 'database', ?)", (final.name,))
+        live.close()
+    except sqlite3.DatabaseError as exc:
+        print(f"تنبيه: لم يُسجل موعد النسخة في لوحة الإدارة: {exc}", file=sys.stderr)
     print(f"{size} عنصراً، {final.stat().st_size // 1024} ك.ب")
     print(final)  # آخر سطر هو المسار وحده
 

@@ -629,7 +629,7 @@ def test_disputing_an_enforcement_does_not_stop_it(laws):
     ("كيف أنقل ملكية شقة", "property_transfer"), ("فصلوني من العمل تعسفياً", "labour_settlement"), ("كيف أشتكي في مكتب العمل", "labour_settlement"),
     ("ابغى ارفع قضية عمالية", "labour_settlement"), ("كيف أقدم بلاغ تجاري", "commercial_report"), ("متجر إلكتروني غشني كيف أشتكي عليه", "commercial_report"),
     ("ابي اقدم طلب صلح", "reconciliation"), ("كيف أرسل إخطار مطالبة مالية", "claim_notice"), ("ابي اتنازل عن طلب التنفيذ", "end_enforcement"), ("كيف أستأنف حكم", "objection"),
-    ("كيف أثبت سداد طلب تنفيذ", "payment_proof"), ("خسرت القضية وابي استأنف", "objection"), ("ابغى اقدم استئناف على حكم", "objection"), ("خصمي قدم استئناف على حكم لصالحي", "objection"), ("ابي امهال من محكمة التنفيذ", "postpone"), ("راعي المحل رفع علي شكوى في مكتب العمل", "labour_settlement"),
+    ("كيف أثبت سداد طلب تنفيذ", "payment_proof"), ("خسرت القضية وابي استأنف", "objection"), ("ابغى اقدم استئناف على حكم", "objection"), ("خصمي قدم استئناف على حكم لصالحي", "objection"), ("ابي امهال من محكمة التنفيذ", "postpone"), ("ابي امهل المدين شهرين في التنفيذ", "postpone"), ("راعي المحل رفع علي شكوى في مكتب العمل", "labour_settlement"),
     ("الشركة فصلتني بدون سبب", "labour_settlement"), ("ابي ابيع بيتي كيف افرغه", "property_transfer"), ("ابي اقفل طلب التنفيذ لانه سدد لي", "end_enforcement"), ("سددت المبلغ لطالب التنفيذ بتحويل", "payment_proof"), ("كيف اقدم طلب افلاس لمؤسستي", "bankruptcy"),
 ])
 def test_other_documented_services_are_found(client, laws, text, code):
@@ -650,10 +650,32 @@ def test_a_named_service_never_shows_steps_before_asking(client, laws, text):
 
 def test_the_other_side_of_a_named_service_never_gets_its_steps(laws):
     for code in route.CONFIRM:
-        for answer in {o["code"] for o in route.options("confirm_" + code)} - {"yes"}:
+        for answer in {o["code"] for o in route.options("confirm_" + code)} - {"yes", "grant"}:
             r = route.decide({"confirm_" + code: answer}, code)
             assert (r["service"] or {}).get("code") != code and r["gaps"], (code, answer)
     assert route.decide({"confirm_claim_notice": "against"}, "claim_notice")["service"]["code"] == "settlement"
+
+
+def test_the_creditor_may_grant_time_himself(laws):
+    """صفحة الخدمة تتيحها لطالب التنفيذ وللمنفذ ضده."""
+    r = route.decide({"confirm_postpone": "grant"}, "postpone")
+    assert r["service"]["code"] == "postpone" and "أموالك" not in said(r) and "للسداد" not in r["title"]
+    assert "لا أنت" not in route.decide({"confirm_postpone": "against"}, "postpone")["title"]
+
+
+def test_a_gift_of_property_is_within_the_documented_service():
+    labels = {o["code"]: o["label"] for o in route.options("confirm_property_transfer")}
+    assert "أهبه" in labels["yes"] and "هبة" not in labels["other"]
+
+
+def test_a_service_dropped_from_the_guide_says_so(client, laws):
+    with db.tx() as c:
+        c.execute("DELETE FROM services WHERE code='agency'")
+    try:
+        r = client.post("/api/services/ask", json={"text": "ابي وكالة", "topic": "agency", "answers": {"confirm_agency": "yes"}})
+        assert r.status_code == 200 and r.json()["result"]["service"] is None and "غير متاحة" in r.json()["result"]["title"]
+    finally:
+        guide.load()
 
 
 def test_denying_the_debt_is_not_called_an_enforcement_dispute(laws):
