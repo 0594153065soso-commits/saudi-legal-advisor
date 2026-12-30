@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import adoption, amended, analysis, library
 from ..config import settings
@@ -125,6 +125,9 @@ def get_document(doc_id: int, version_id: int | None = None, user=Depends(option
 
 @router.get("/library/documents/{doc_id}/diff")
 def doc_diff(doc_id: int, old: int, new: int, user=Depends(optional_user)):
+    d = q1("SELECT org_id, is_enabled, current_version_id FROM documents WHERE id=?", (doc_id,))
+    if not d or not _can_view_doc(dict(d), user):
+        raise HTTPException(404, "الوثيقة غير موجودة")
     for vid in (old, new):
         v = q1("SELECT document_id, review_status FROM document_versions WHERE id=?", (vid,))
         if not v or v["document_id"] != doc_id:
@@ -185,12 +188,15 @@ def compare_texts(body: CompareIn, user=Depends(require("compare.use"))):
             if not a:
                 raise HTTPException(404, "المادة غير موجودة")
             return a["text"]
-        return (txt or "")[:50000]
+        txt = txt or ""
+        if len(txt) > 50_000 or txt.count("\n") > 2_000:  # زمن المقارنة يتضاعف بعدد الأسطر
+            raise HTTPException(400, "النص أطول من حد المقارنة (50 ألف حرف و2000 سطر). قارن جزءاً منه.")
+        return txt
     return {"ops": library.diff_texts(get(body.left_article_id, body.left_text), get(body.right_article_id, body.right_text))}
 
 
 class CompareJudgmentsIn(BaseModel):
-    ids: list[int]
+    ids: list[int] = Field(max_length=4)
 
 
 @router.post("/compare/judgments")

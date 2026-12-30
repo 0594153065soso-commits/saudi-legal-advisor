@@ -1,5 +1,6 @@
 """أدوات معالجة النص العربي: تطبيع، تجزئة، مرادفات (بما فيها العامية)، تقسيم المواد، إخفاء البيانات الشخصية."""
 import re
+from functools import lru_cache
 
 _DIACRITICS = re.compile(r"[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]")
 _TATWEEL = "\u0640"
@@ -54,6 +55,7 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
+@lru_cache(maxsize=100_000)
 def light_stem(tok: str) -> str:
     for p in ("وال", "بال", "كال", "فال", "لل", "ال"):
         if tok.startswith(p) and len(tok) - len(p) >= 2:

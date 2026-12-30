@@ -64,6 +64,8 @@ def test_migrations_apply_rollback_and_reapply(tmp_path):
     conn.commit()
     with pytest.raises(ValueError):
         db.rollback("003_party_roles.sql", conn)  # ليس الأخير
+    db.rollback("011_accounts_sharing.sql", conn)
+    assert "token_version" not in cols("users") and "share_version" not in cols("analyses")
     db.rollback("010_adopted_articles.sql", conn)
     db.rollback("009_amended_articles.sql", conn)
     db.rollback("008_publisher_name.sql", conn)
@@ -80,7 +82,7 @@ def test_migrations_apply_rollback_and_reapply(tmp_path):
     assert "user_role" not in cols("cases")
     with pytest.raises(ValueError):
         db.rollback("002_review_fixes.sql", conn)  # لا ملف تراجع: الاستعادة من نسخة
-    assert db.migrate(conn) == ["003_party_roles.sql", "004_library_governance.sql", "005_legal_collection.sql", "006_release_hardening.sql", "007_auto_approval.sql", "008_publisher_name.sql", "009_amended_articles.sql", "010_adopted_articles.sql"]
+    assert db.migrate(conn) == ["003_party_roles.sql", "004_library_governance.sql", "005_legal_collection.sql", "006_release_hardening.sql", "007_auto_approval.sql", "008_publisher_name.sql", "009_amended_articles.sql", "010_adopted_articles.sql", "011_accounts_sharing.sql"]
     assert "mfa_enabled" in cols("users") and "doc_class" in cols("documents")
 
 

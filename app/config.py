@@ -64,9 +64,9 @@ class Settings:
     meaning_model_dir: str = field(default_factory=lambda: _env("MEANING_MODEL_DIR", str(BASE_DIR / "data" / "models" / "multilingual-e5-base")))
     # جهاز صاحبه وحده: بلا حدود باقات. لا يعمل في الإنتاج
     personal_use: bool = field(default_factory=lambda: _env("PERSONAL_USE", "false").lower() == "true")
-    # صفحة توثيق API تحمّل ملفاتها من شبكة خارجية، فتُغلق في الاستخدام الشخصي
-    api_docs: bool = field(default_factory=lambda: _env("API_DOCS", "false" if _env("PERSONAL_USE", "false").lower() == "true" else "true").lower() == "true")
-    warm_up: bool = field(default_factory=lambda: _env("WARM_UP", "false").lower() == "true")
+    # صفحة توثيق API تحمّل ملفاتها من شبكة خارجية، فتُغلق في الاستخدام الشخصي وفي الإنتاج
+    api_docs: bool = field(default_factory=lambda: _env("API_DOCS", "false" if _env("PERSONAL_USE", "false").lower() == "true" or _env("APP_ENV") == "production" else "true").lower() == "true")
+    warm_up: bool = field(default_factory=lambda: _env("WARM_UP", "true" if _env("APP_ENV") == "production" else "false").lower() == "true")
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):

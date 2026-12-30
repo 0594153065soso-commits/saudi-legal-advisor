@@ -33,7 +33,7 @@ def create_case(body: CaseIn, user=Depends(require("case.own"))):
     detected = analysis.classify(desc)
     if body.domain and not q1("SELECT 1 FROM domains WHERE code=? AND parent_id IS NULL", (body.domain,)):
         raise HTTPException(400, "مجال غير معروف")
-    title = (body.title or desc[:60]).strip()
+    title = arabic.mask_pii(body.title or desc[:60]).strip()
     with tx() as c:
         cur = c.execute("INSERT INTO cases(owner_id, org_id, title, description, chosen_domain, detected_domains) VALUES (?,?,?,?,?,?)",
                         (user["id"], user.get("org_id"), title, desc, body.domain, json.dumps(detected, ensure_ascii=False)))
@@ -141,13 +141,13 @@ def skip_questions(case_id: int, user=Depends(current_user)):
 
 
 @router.post("/cases/{case_id}/files")
-async def upload(case_id: int, file: UploadFile = File(...), external_consent: bool = Form(False), user=Depends(require("file.upload"))):
+def upload(case_id: int, file: UploadFile = File(...), external_consent: bool = Form(False), user=Depends(require("file.upload"))):
     own_case(case_id, user)
     plan = q1("SELECT max_uploads FROM plans WHERE code=?", (user["plan_code"],))
     used = q1("SELECT COUNT(*) n FROM user_files WHERE owner_id=?", (user["id"],))["n"]
     if not settings.personal_use and plan and plan["max_uploads"] is not None and used >= plan["max_uploads"]:
         raise HTTPException(402, "بلغت حد رفع المستندات في باقتك. الباقة المجانية لا تشمل رفع المستندات.")
-    data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
+    data = file.file.read(settings.max_upload_mb * 1024 * 1024 + 1)
     try:
         info = filesvc.store(user["id"], file.filename or "file", data, external_consent)
     except filesvc.UploadError as e:
@@ -334,25 +334,43 @@ def report_citation(aid: int, body: CitationReportIn, user=Depends(current_user)
 @router.post("/analyses/{aid}/share")
 def share(aid: int, user=Depends(current_user)):
     """رابط مشاركة آمن للقراءة فقط وينتهي بعد 7 أيام."""
-    _own_analysis(aid, user)
-    tok = jwt.encode({"aid": aid, "typ": "share", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, settings.jwt_secret, algorithm="HS256")
+    version = _own_analysis(aid, user)["share_version"]
+    tok = jwt.encode({"aid": aid, "sv": version, "typ": "share", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, settings.jwt_secret, algorithm="HS256")
     audit(user["id"], "analysis.share", f"analysis:{aid}")
     return {"token": tok, "expires_in_days": 7}
+
+
+@router.delete("/analyses/{aid}/share")
+def revoke_share(aid: int, user=Depends(current_user)):
+    """يلغي كل روابط المشاركة السابقة لهذا التقرير."""
+    _own_analysis(aid, user)
+    with tx() as c:
+        c.execute("UPDATE analyses SET share_version=share_version+1 WHERE id=?", (aid,))
+    audit(user["id"], "analysis.share_revoked", f"analysis:{aid}")
+    return {"ok": True, "message": "أُلغيت كل روابط المشاركة السابقة لهذا التقرير."}
+
+
+# ما يظهر في الرابط المشترك: نصوص المكتبة وما بُني عليها وحدها. كل ما قد يحمل كلام المستخدم أو مستنداته يبقى خارجها.
+_SHARED_KEYS = ("status", "domains", "classification", "parties", "assessment", "legal_texts", "options", "disclaimer", "demo_data_used",
+                "auto_approval_notice", "unverified_status_notice", "sole_unsettled_basis", "fallback_notice", "prediction_notice")
 
 
 @router.get("/shared/{token}")
 def shared(token: str):
     try:
         data = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
-        assert data.get("typ") == "share"
+        if data.get("typ") != "share":
+            raise ValueError
     except Exception:
         raise HTTPException(404, "الرابط غير صالح أو منتهي")
-    a = q1("SELECT a.result_json, a.created_at, c.title FROM analyses a JOIN cases c ON c.id=a.case_id WHERE a.id=?", (data["aid"],))
-    if not a:
-        raise HTTPException(404, "غير موجود")
-    res = merge_reviewed_explanations(data["aid"], json.loads(a["result_json"]))
-    res.pop("facts", None)  # لا نعرض وقائع المستخدم التفصيلية في الرابط المشترك
-    return {"title": a["title"], "created_at": a["created_at"], "result": res, "shared": True}
+    a = q1("SELECT result_json, created_at, share_version FROM analyses WHERE id=?", (data["aid"],))
+    if not a or a["share_version"] != data.get("sv", 0):
+        raise HTTPException(404, "الرابط غير صالح أو منتهي")
+    full = merge_reviewed_explanations(data["aid"], json.loads(a["result_json"]))
+    res = {k: full[k] for k in _SHARED_KEYS if k in full}
+    names = "، ".join(d["name_ar"] for d in res.get("domains", []))
+    res["summary"] = "نصوص نظامية متصلة بموضوع" + (f" في مجال: {names}." if names else ".")
+    return {"title": "تقرير قانوني" + (f" — {names}" if names else ""), "created_at": a["created_at"], "result": res, "shared": True}
 
 
 @router.delete("/cases/{case_id}")

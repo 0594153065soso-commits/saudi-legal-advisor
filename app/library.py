@@ -1,12 +1,17 @@
 """مكتبة الوثائق: الاستيراد، الإصدارات، المراجعة، الفهرسة، البحث النصي والدلالي."""
 import difflib
 import hashlib
+import heapq
 import json
 import math
 import re
+import threading
 import uuid
+from array import array
 from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
+from typing import NamedTuple
 
 from . import article_guide, arabic, competence, legal_registry, meaning, understand
 from .config import settings
@@ -249,32 +254,61 @@ def diff_texts(a: str, b: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------ البحث
+class Article(NamedTuple):
+    id: int
+    article_no: int | None
+    label: str
+    norm_text: str
+    formal: bool
+
+
 class SemanticIndex:
     """بحث دلالي خفيف (متجهات n-gram حرفية مع TF-IDF). قابل للاستبدال بمزود تضمين ومتجهات خارجي."""
 
     def __init__(self):
-        self._vecs: dict[int, dict[str, float]] | None = None
+        self._lock = threading.RLock()  # البناء مرة واحدة وإن تزامنت أول الأسئلة
+        self._generation = 0
+        self._postings: dict[str, tuple[array, array]] | None = None  # جزء الكلمة ← المواد التي فيها ووزنه في كل منها
         self._idf: dict[str, float] = {}
         self._speller: understand.Speller | None = None
         self._meaning: meaning.Library | None = None
         self._texts: dict[str, dict[int, str]] = {}
-        self._laws: dict[str, dict[int, list[str]]] = {}  # كلمات مواد النظام، عند الحاجة إليه
+        # لكل نظام عند الحاجة إليه: طول كل مادة بالكلمات، والكلمة ← مواده وعدد مرات ورودها فيها
+        self._laws: dict[str, tuple[dict[int, int], dict[str, dict[int, float]]]] = {}
+        self._versions: dict[int, list[Article]] = {}
 
     def invalidate(self):
-        self._vecs = self._speller = self._meaning = None
-        self._laws, self._texts = {}, {}
+        # بلا قفل عمداً: يُستدعى أحياناً والقاعدة مقفلة، والباني ينتظر القاعدة وهو يمسك قفل الفهرس
+        self._generation += 1
+        self._postings = self._speller = self._meaning = None
+        self._laws, self._texts, self._versions = {}, {}, {}
+
+    def articles(self, version_ids: list[int]) -> dict[int, list[Article]]:
+        """مواد كل إصدار بلا نصوصها الأصلية. الأهلية تُقرأ من القاعدة في كل بحث، ومواد الإصدار المعتمد لا تتغير."""
+        with self._lock:
+            held = self._versions
+            missing = [v for v in version_ids if v not in held]
+            for i in range(0, len(missing), 500):
+                part = missing[i:i + 500]
+                found: dict[int, list[Article]] = {v: [] for v in part}
+                for r in q(f"SELECT id, version_id, article_no, label, norm_text, substr(text, 1, 200) AS head FROM articles WHERE version_id IN ({','.join('?' * len(part))})", part):
+                    found[r["version_id"]].append(Article(r["id"], r["article_no"], r["label"], r["norm_text"], _formal(arabic.normalize(r["head"]))))
+                held.update(found)
+            return {v: held[v] for v in version_ids}
 
     def meaning(self) -> meaning.Library:
-        if self._meaning is None:
-            self._meaning = meaning.Library(current_articles() if meaning.model() else [])
-        return self._meaning
+        held = self._meaning
+        if held is None:
+            held = self._meaning = meaning.Library(current_articles() if meaning.model() else [])
+        return held
 
     def speller(self) -> understand.Speller:
         """مصحح إملاء كلماته الصحيحة هي كلمات المكتبة نفسها."""
-        if self._speller is None:
-            self._speller = understand.Speller(Counter(w for r in q("SELECT a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id")
+        speller = self._speller
+        if speller is None:
+            speller = self._speller = understand.Speller(Counter(w for r in q("SELECT a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id")
                                                        for w in arabic.normalize(r["text"]).split()))
-        return self._speller
+        return speller
 
     @staticmethod
     def _grams(text: str) -> Counter:
@@ -288,32 +322,42 @@ class SemanticIndex:
         return c
 
     def texts(self, title: str) -> dict[int, str]:
-        if title not in self._texts:
-            self._texts[title] = {r["id"]: arabic.normalize(r["text"]) for r in
+        texts = self._texts.get(title)
+        if texts is None:
+            texts = self._texts[title] = {r["id"]: arabic.normalize(r["text"]) for r in
                                   q("SELECT a.id, a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id WHERE d.title=?", (title,))}
-        return self._texts[title]
+        return texts
 
     def within(self, title: str, terms: dict[str, float]) -> dict[int, float]:
         """ترتيب مواد نظام واحد بألفاظ السؤال: اللفظ النادر في النظام نفسه أدل من لفظ في كل مواده. من 0 إلى 1."""
-        if title not in self._laws:
+        law = self._laws.get(title)
+        if law is None:
             rs = q("SELECT a.id, a.text FROM articles a JOIN documents d ON d.current_version_id=a.version_id WHERE d.title=?", (title,))
-            self._laws[title] = {r["id"]: arabic.tokens(r["text"]) for r in rs}
-        arts = self._laws[title]
-        size = sum(map(len, arts.values())) / (len(arts) or 1) or 1
+            arts = {r["id"]: arabic.tokens(r["text"]) for r in rs}
+            spread: dict[str, dict[int, float]] = {}
+            for aid, toks in arts.items():
+                for i, t in enumerate(toks):
+                    at = spread.setdefault(t, {})
+                    at[aid] = at.get(aid, 0) + 1.0 + (i < LEAD)
+            law = self._laws[title] = {aid: len(toks) for aid, toks in arts.items()}, spread
+        arts, spread = law
+        size = sum(arts.values()) / (len(arts) or 1) or 1
         scores: Counter = Counter()
         for term, weight in terms.items():
-            hits = {}
-            for aid, toks in arts.items():
-                n = sum((1.0 + (i < LEAD)) for i, t in enumerate(toks) if t == term or (len(term) >= 3 and t.startswith(term) and len(t) - len(term) <= 2))
-                if n:
-                    hits[aid] = n / (n + 1.2 * (0.4 + 0.6 * len(toks) / size))
+            count: dict[int, float] = {}
+            for t, at in spread.items():
+                if t == term or (len(term) >= 3 and len(t) - len(term) <= 2 and t.startswith(term)):
+                    for aid, n in at.items():
+                        count[aid] = count.get(aid, 0) + n
+            hits = {aid: n / (n + 1.2 * (0.4 + 0.6 * arts[aid] / size)) for aid, n in count.items()}
             rare = math.log(1 + (len(arts) - len(hits) + 0.5) / (len(hits) + 0.5))
             for aid, tf in hits.items():
                 scores[aid] += weight * rare * tf
         top = max(scores.values(), default=0)
         return {aid: s / top for aid, s in scores.items()} if top else {}
 
-    def _build(self):
+    def _build(self) -> dict[str, tuple[array, array]]:
+        generation = self._generation
         rs = q("""SELECT a.id, a.text FROM articles a JOIN documents d ON d.id=a.document_id
                   WHERE a.version_id = d.current_version_id""")
         grams = {r["id"]: self._grams(r["text"]) for r in rs}
@@ -322,7 +366,15 @@ class SemanticIndex:
             df.update(g.keys())
         n = max(len(grams), 1)
         self._idf = {k: math.log((n + 1) / (v + 0.5)) for k, v in df.items()}
-        self._vecs = {i: self._weigh(g) for i, g in grams.items()}
+        postings: dict[str, tuple[array, array]] = {}
+        for aid in list(grams):
+            for k, w in self._weigh(grams.pop(aid)).items():
+                ids, weights = postings.setdefault(k, (array("q"), array("d")))
+                ids.append(aid)
+                weights.append(w)
+        if generation == self._generation:
+            self._postings = postings
+        return postings
 
     def _weigh(self, g: Counter) -> dict[str, float]:
         v = {k: (1 + math.log(c)) * self._idf.get(k, 0.0) for k, c in g.items()}
@@ -330,17 +382,13 @@ class SemanticIndex:
         return {k: x / norm for k, x in v.items()}
 
     def query(self, text: str, candidate_ids: set[int] | None = None) -> dict[int, float]:
-        if self._vecs is None:
-            self._build()
-        qv = self._weigh(self._grams(text))
-        out = {}
-        for aid, v in self._vecs.items():
-            if candidate_ids is not None and aid not in candidate_ids:
-                continue
-            s = sum(w * v.get(k, 0.0) for k, w in qv.items())
-            if s > 0:
-                out[aid] = s
-        return out
+        with self._lock:
+            postings = self._postings or self._build()
+        out: dict[int, float] = {}
+        for k, w in self._weigh(self._grams(text)).items():
+            for aid, v in zip(*postings.get(k, ((), ()))):
+                out[aid] = out.get(aid, 0.0) + w * v
+        return {aid: s for aid, s in out.items() if s > 0 and (candidate_ids is None or aid in candidate_ids)}
 
 
 _INDEX = SemanticIndex()
@@ -369,9 +417,9 @@ def _eligible_filter(include_unapproved: bool, org_id: int | None, include_draft
     where = ["d.is_enabled=1", "d.country='SA'"]
     params: list = []
     if not include_unapproved:
-        where.append("v.review_status='approved' AND a.version_id=d.current_version_id")
+        where.append("v.review_status='approved' AND v.id=d.current_version_id")
     else:
-        where.append("a.version_id = (SELECT MAX(id) FROM document_versions WHERE document_id=d.id)")
+        where.append("v.id = (SELECT MAX(id) FROM document_versions WHERE document_id=d.id)")
     if not include_drafts:
         where.append(eligibility_clause())
     if org_id:
@@ -438,10 +486,15 @@ def domains_of(titles: list[str]) -> list[str]:
     return [r["domain_code"] for r in q(f"SELECT DISTINCT domain_code FROM documents WHERE domain_code IS NOT NULL AND title IN ({','.join('?' * len(titles))})", tuple(titles))]
 
 
+@lru_cache(maxsize=4096)
+def _title_words(title: str) -> frozenset[str]:
+    return frozenset(w for w in arabic.tokens(title) if len(w) > 2)
+
+
 def title_match(query: str, titles: set[str]) -> tuple[dict[str, float], set[str]]:
     """نصيب كل اسم وثيقة من كلمات السؤال موزوناً بندرة الكلمة (0 إلى 1)، والأسماء التي فيها كلمة نادرة من السؤال."""
     asked = set(arabic.tokens(query)) - arabic.QUERY_FILLER
-    words = {t: {w for w in arabic.tokens(t) if len(w) > 2} for t in titles}
+    words = {t: _title_words(t) for t in titles}
     df = Counter(w for ws in words.values() for w in ws)
     share, named = {}, set()
     for title, ws in words.items():
@@ -488,22 +541,23 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     if status:
         where += " AND d.legal_status=?"
         params.append(status)
-    base = f"""SELECT a.id, a.document_id, a.version_id, a.article_no, a.label, a.text, a.norm_text, d.title, d.issuer, d.doc_type,
-                     d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, d.approval_mode, v.version_no,
-                     v.review_status
-              FROM articles a JOIN documents d ON d.id=a.document_id JOIN document_versions v ON v.id=a.version_id
-              LEFT JOIN sources s ON s.id=d.source_id
-              WHERE {where}"""
-    eligible = {r["id"]: dict(r) for r in q(base, params)}
+    docs = rows(q(f"""SELECT d.id AS document_id, v.id AS version_id, d.title, d.issuer, d.doc_type,
+                             d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, d.approval_mode, v.version_no,
+                             v.review_status
+                      FROM documents d JOIN document_versions v ON v.document_id=d.id
+                      LEFT JOIN sources s ON s.id=d.source_id
+                      WHERE {where}""", params))
+    held = _INDEX.articles([d["version_id"] for d in docs])
+    eligible = {a.id: (a, d) for d in docs for a in held[d["version_id"]]}
     if not eligible:
         return []
     ref = arabic.parse_article_ref(query)
     exact: set[int] = set()
     if ref:
-        for aid, r in eligible.items():
-            if r["article_no"] != ref["article_no"]:
+        for aid, (a, d) in eligible.items():
+            if a.article_no != ref["article_no"]:
                 continue
-            title_toks = set(arabic.tokens(r["title"]))
+            title_toks = set(arabic.tokens(d["title"]))
             if not ref["title_hint"] or all(t in title_toks for t in ref["title_hint"]):
                 exact.add(aid)
     fts_q = " OR ".join('"' + t.replace('"', "") + '"*' for t in toks[:40])
@@ -527,36 +581,51 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
                 inside[aid] = s
     max_bm = max(bm.values(), default=0) or 1.0
     meaning_asked = bool(_ASKS_MEANING_RX.search(arabic.normalize(query)))
-    scored = []
-    for aid in set(bm) | set(sem) | set(closeness) | set(inside) | {a for a in guided if a in eligible} | exact:
+
+    def score(aid: int, covered: float) -> float:
         s = 0.55 * (bm.get(aid, 0) / max_bm) + 0.45 * sem.get(aid, 0) + MEANING_WEIGHT * closeness.get(aid, 0)
         if aid in exact:
             s = max(s, 0.5) + 1.0   # طلب صريح لمادة بعينها يتقدم على التشابه
-        r = eligible[aid]
+        a, r = eligible[aid]
         # تكافؤ ما يُستخدم: لا نمنح الأحدث مرتبة أعلى تلقائياً؛ نعطي وزناً خفيفاً لحالة النفاذ المؤكدة والمجال
         if r["legal_status"] == "in_force":
             s *= 1.1
         if domains_boost and r["domain_code"] in domains_boost:
             s *= 1.25
-        # تغطية الكلمات
-        cover = sum(1 for t in toks if t in r["norm_text"])
-        s *= 0.7 + 0.3 * min(cover / max(len(toks), 1) * 3, 1)
+        s *= 0.7 + 0.3 * covered
         s *= 1 + TITLE_WEIGHT * titles.get(r["title"], 0.0)
         if r["title"] in laws:
             s = s * (1 + (LAW_WEIGHT - 1) * laws[r["title"]]) + LAW_BONUS * laws[r["title"]] ** 3
             s += ARTICLE_WEIGHT * laws[r["title"]] * inside.get(aid, 0)
         if aid in guided:
             s += GUIDE_WEIGHT * guided[aid][1]
-        if r["article_no"] == 0 and r["label"] == "الديباجة":
+        if a.article_no == 0 and a.label == "الديباجة":
             s *= 0.5
-        elif not meaning_asked and aid not in guided and aid not in exact and _formal(arabic.normalize(r["text"][:200])):
+        elif not meaning_asked and aid not in guided and aid not in exact and a.formal:
             s *= FORMAL
-        scored.append((s, aid))
-    scored.sort(reverse=True)
+        return s
+
+    def covered(aid: int) -> float:
+        """تغطية ألفاظ السؤال في المادة."""
+        text = eligible[aid][0].norm_text
+        return min(sum(1 for t in toks if t in text) / len(toks) * 3, 1)
+
+    # عدّ الألفاظ هو الأبطأ: نرتب بأعلى درجة ممكنة لكل مادة، ونعدّ حتى لا يبقى ما يمكن أن يدخل النتائج
+    found = set(bm) | set(sem) | set(closeness) | set(inside) | {a for a in guided if a in eligible} | exact
+    best: list[tuple[float, int]] = []
+    for most, aid in sorted(((score(aid, 1), aid) for aid in found), reverse=True):
+        if len(best) == limit and most < best[0][0]:
+            break
+        heapq.heappush(best, (score(aid, covered(aid)), aid))
+        if len(best) > limit:
+            heapq.heappop(best)
+    scored = sorted(best, reverse=True)
+    ids = [aid for _, aid in scored]
+    texts = {r["id"]: r["text"] for r in q(f"SELECT a.id, a.text FROM articles a WHERE a.id IN ({','.join('?' * len(ids))})", ids)}
     out = []
-    for s, aid in scored[:limit]:
-        r = dict(eligible[aid])
-        r.pop("norm_text")
+    for s, aid in scored:
+        a, d = eligible[aid]
+        r = {"id": a.id, "article_no": a.article_no, "label": a.label, "text": texts[aid], **d}
         r["score"] = round(s, 4)
         r["guided"] = aid in guided
         r["closeness"] = closeness.get(aid, 0)

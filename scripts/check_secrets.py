@@ -25,7 +25,7 @@ def tracked_files(root: Path) -> list[str]:
         out = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout
         return [l for l in out.splitlines() if l]
     except Exception:  # noqa: BLE001 — خارج git: كل الملفات عدا المجلدات المؤقتة
-        return [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not any(x in p.parts for x in (".git", "__pycache__", ".pytest_cache", "data"))]
+        return [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and not any(x in p.parts for x in (".git", "__pycache__", ".pytest_cache", "data"))]
 
 
 def scan(root: Path) -> list[tuple[str, int, str]]:
