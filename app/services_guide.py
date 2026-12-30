@@ -190,9 +190,9 @@ def freshness(code: str) -> dict:
         state = "current" if (today() - date.fromisoformat(verified)).days <= STALE_DAYS else "stale"
     message = {
         "current": None,
-        "stale": f"مضى أكثر من {STALE_DAYS} يوماً على آخر تحقق من هذه الخطوات، فقد تكون تغيّرت. راجع صفحة الخدمة الرسمية قبل الاعتماد عليها.",
+        "stale": f"مضى أكثر من {STALE_DAYS} يوماً على آخر تحقق من هذه الخطوات، فأوقفنا عرضها لأنها قد تكون تغيّرت. اتبع صفحة الخدمة الرسمية.",
         "changed": "تغيّرت هذه الخدمة لدى الجهة بعد آخر تحقق، فأوقفنا عرض خطواتها القديمة. اتبع صفحة الخدمة الرسمية.",
-        "unreachable": "تعذر علينا التحقق من هذه الخطوات في آخر محاولة، فلا نقدمها على أنها الحالية. راجع صفحة الخدمة الرسمية.",
+        "unreachable": "تعذر علينا التحقق من هذه الخطوات في آخر محاولة، فأوقفنا عرضها. اتبع صفحة الخدمة الرسمية.",
     }[state]
     return {"state": state, "current": state == "current", "last_verified_on": verified, "last_checked_on": checks[0]["checked_on"] if checks else None,
             "message": message}
@@ -203,7 +203,7 @@ def listing() -> list[dict]:
 
 
 def detail(code: str, staff: bool = False) -> dict | None:
-    """staff: الموظف يرى الخطوات القديمة ولو تغيّرت الخدمة، ليقارنها بالصفحة الرسمية."""
+    """staff: الموظف يرى الخطوات القديمة، ليقارنها بالصفحة الرسمية. غيره لا يرى إلا ما فُحص حديثاً."""
     s = q1("SELECT code, title, authority, platform, service_url, notes_json FROM services WHERE code=?", (code,))
     if not s:
         return None
@@ -218,7 +218,7 @@ def detail(code: str, staff: bool = False) -> dict | None:
         i["source_title"] = src["title"]
         i["source_url"] = src["url"] + (f"#page={i['page']}" if i["page"] else "")
         items[i.pop("kind")].append(i)
-    if out["freshness"]["state"] == "changed" and not staff:  # لا نعرض ما نعلم أنه تغيّر
+    if not out["freshness"]["current"] and not staff:  # لا نعرض قديماً ولا ما تعذر فحصه ولا ما تغيّر
         out["notes"] = []
         items = {k: (v if k in ("about", "basis") else []) for k, v in items.items()}
     out["items"] = items

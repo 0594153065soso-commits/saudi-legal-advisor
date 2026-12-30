@@ -74,3 +74,4 @@ jobs:
           uvicorn app.main:app --port 8000 --log-level warning &
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8000/api/health && break || sleep 1; done
           node tests/browser/launch.cjs http://127.0.0.1:8000
+          node tests/browser/services.cjs http://127.0.0.1:8000

@@ -29,7 +29,7 @@ def service(code: str):
 class AskIn(BaseModel):
     text: str = Field(default="", max_length=8000)
     answers: dict[str, str] = Field(default_factory=dict, max_length=10)
-    topic: Literal["money_claim"] | None = None
+    topic: Literal["money_claim", "enforcement"] | None = None
 
 
 @router.post("/services/ask")
@@ -39,26 +39,28 @@ def ask(body: AskIn):
 
 class ProcedureIn(BaseModel):
     answers: dict[str, str] = Field(default_factory=dict, max_length=10)
+    topic: Literal["money_claim", "enforcement"] = "money_claim"
 
 
 @router.get("/cases/{case_id}/procedure")
 def case_procedure(case_id: int, user=Depends(current_user)):
     case = own_case(case_id, user)
-    row = q1("SELECT answers_json FROM case_procedures WHERE case_id=?", (case_id,))
+    row = q1("SELECT answers_json, topic FROM case_procedures WHERE case_id=?", (case_id,))
     answers = json.loads(row["answers_json"]) if row else {}
-    return services_route.ask(case["description"], answers, "money_claim" if answers else None)
+    return services_route.ask(case["description"], answers, row["topic"] if answers else None)
 
 
 @router.put("/cases/{case_id}/procedure")
 def save_procedure(case_id: int, body: ProcedureIn, user=Depends(current_user)):
-    own_case(case_id, user)
-    answers = services_route.clean(body.answers)
+    case = own_case(case_id, user)
+    answers = services_route.known(body.answers)  # يُحفظ ما خرج من المسار أيضاً، ليعود إن رجع إليه
     if answers != body.answers:
-        raise HTTPException(400, "إجابة غير معروفة أو بغير ترتيب الأسئلة")
+        raise HTTPException(400, "إجابة غير معروفة")
     with tx() as c:
-        c.execute("""INSERT INTO case_procedures(case_id, answers_json) VALUES (?,?)
-                     ON CONFLICT(case_id) DO UPDATE SET answers_json=excluded.answers_json, updated_at=datetime('now')""", (case_id, json.dumps(answers)))
-    return services_route.ask("", answers, "money_claim")  # من يجيب اختار المطالبة المالية ولو لم يفهمها النص
+        c.execute("""INSERT INTO case_procedures(case_id, answers_json, topic) VALUES (?,?,?)
+                     ON CONFLICT(case_id) DO UPDATE SET answers_json=excluded.answers_json, topic=excluded.topic, updated_at=datetime('now')""",
+                  (case_id, json.dumps(answers), body.topic))
+    return services_route.ask(case["description"], answers, body.topic)  # من يجيب اختار الموضوع ولو لم يفهمه النص
 
 
 @router.get("/admin/services/{code}", dependencies=[Depends(require("sources.manage"))])

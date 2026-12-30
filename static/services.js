@@ -12,29 +12,61 @@ function itemList(items) {
   return h("ul", {}, items.map((i) => h("li", {}, i.text, " ", sourceLink(i))));
 }
 
-function stepsView(steps) {
-  const stages = [];
+/* المراحل المنجزة تُحفظ في هذا المتصفح لخطوات القضية وحدها. إن تعذر الحفظ عملت المراحل بلا حفظ. */
+function doneStore(key) {
+  let done = [];
+  try { const v = key && JSON.parse(localStorage.getItem("sla_steps:" + key)); if (Array.isArray(v)) done = v; } catch { /* قيمة تالفة أو تخزين ممنوع */ }
+  return { has: (n) => done.includes(n), set: (n, on) => {
+    done = on ? [...new Set([...done, n])] : done.filter((x) => x !== n);
+    try { if (key) localStorage.setItem("sla_steps:" + key, JSON.stringify(done)); } catch { /* بلا حفظ */ }
+  } };
+}
+
+/* مراحل قابلة للطي: أول مرحلة لم تنجز مفتوحة، وإنجاز مرحلة يطويها ويفتح التالية */
+function stepsView(steps, key) {
+  const stages = [], done = doneStore(key);
   for (const s of steps) {
     if (!stages.length || stages[stages.length - 1].name !== s.stage) stages.push({ name: s.stage, steps: [] });
     stages[stages.length - 1].steps.push(s);
   }
-  return stages.map((g) => h("div", { class: "stage" }, h("h4", {}, g.name),
-    h("ol", { class: "svc-steps", style: `--from:${g.steps[0].position - 1}` }, g.steps.map((s) => h("li", {}, s.text.split("\n").map((x, n) => (n ? h("div", {}, x) : x)), h("div", {}, sourceLink(s)))))));
+  const text = h("span", { role: "status", "aria-live": "polite" }), bar = h("progress", { max: stages.length, value: 0, "aria-label": "تقدمك في المراحل" });
+  const count = () => { bar.value = stages.filter((g) => done.has(g.name)).length; text.textContent = `أنجزت ${bar.value} من ${stages.length} ${stages.length > 10 ? "مرحلة" : "مراحل"}`; };
+  const next = stages.find((g) => !done.has(g.name));
+  const boxes = stages.map((g, n) => {
+    const box = h("details", { class: "stage" + (done.has(g.name) ? " done" : ""), open: g === next },
+      h("summary", {}, h("strong", {}, g.name), " ", h("span", { class: "small muted" }, g.steps.length === 1 ? "خطوة واحدة" : g.steps.length === 2 ? "خطوتان" : `${g.steps.length} ${g.steps.length > 10 ? "خطوة" : "خطوات"}`)),
+      h("ol", { class: "svc-steps", style: `--from:${g.steps[0].position - 1}` }, g.steps.map((s) => h("li", {}, s.text.split("\n").map((x, i) => (i ? h("div", {}, x) : x)), h("div", {}, sourceLink(s))))),
+      h("label", { class: "stage-done no-print" }, h("input", { type: "checkbox", checked: done.has(g.name), onchange: (e) => {
+        done.set(g.name, e.target.checked); box.classList.toggle("done", e.target.checked); count();
+        if (!e.target.checked) return;
+        box.open = false;
+        const after = boxes.find((b, i) => i > n && !b.classList.contains("done"));
+        if (after) after.open = true;
+        (after || box).querySelector("summary").focus();
+      } }), "أنهيت هذه المرحلة"));
+    return box;
+  });
+  count();
+  return h("div", {}, h("div", { class: "svc-progress" }, text, bar), boxes);
+}
+window.addEventListener("beforeprint", () => document.querySelectorAll("details.stage").forEach((d) => { d.open = true; }));
+
+function datesView(s) {
+  const f = s.freshness;
+  return h("p", { class: "small svc-dates" }, s.sources.filter((x) => x.kind !== "gazette").map((x) => [x.kind === "guide" ? "الدليل الرسمي: " : "صفحة الخدمة: ", h("strong", {}, x.published || "بلا تاريخ معلن"), " · "]),
+    "آخر تحقق منا: ", h("strong", {}, h("bdi", { dir: "ltr" }, f.last_verified_on || "لا يوجد")));
 }
 
-function serviceView(s) {
+function serviceView(s, key) {
   const f = s.freshness, [cls, label] = CHECK_LABELS[f.state], it = s.items;
-  const steps = !it.step.length ? null : f.current ? stepsView(it.step)
-    : h("details", { class: "old-steps" }, h("summary", {}, `عرض الخطوات كما كانت في ${f.last_verified_on}، وقد لا تطابق الحالية`), stepsView(it.step));
   const block = (title, items) => (items.length ? [h("h4", {}, title), itemList(items)] : null);
   return h("div", { class: "service" },
     h("p", {}, h("strong", {}, `خدمة «${s.title}»`), ` — ${s.authority}، ${s.platform} `, h("span", { class: "badge " + cls }, label)),
-    h("p", { class: "small muted" }, "آخر تحقق من معلومات الخدمة: ", h("strong", { dir: "ltr" }, f.last_verified_on || "لا يوجد")),
-    f.message ? h("div", { class: "notice warn", role: "alert" }, f.message) : null,
-    h("div", { class: "row" }, outLink(s.service_url, "افتح الخدمة في ناجز", "btn"), h("span", { class: "small muted" }, "الدخول بحسابك أنت. لا نطلب كلمة مرور ولا رمز تحقق، ولا نقدّم الطلب نيابة عنك.")),
-    it.condition.length || it.document.length || it.know.length ? h("details", { open: f.current }, h("summary", {}, "جهّز قبل أن تبدأ"),
+    f.message ? [h("div", { class: "notice warn", role: "alert" }, f.message), datesView(s)] : null,
+    h("div", { class: "row" }, outLink(s.service_url, `افتح الخدمة في ${s.platform}`, "btn"), h("span", { class: "small muted" }, "الدخول بحسابك أنت. لا نطلب كلمة مرور ولا رمز تحقق، ولا نقدّم الطلب نيابة عنك.")),
+    it.condition.length || it.document.length || it.know.length ? h("details", { open: true }, h("summary", {}, "جهّز قبل أن تبدأ"),
       block("الشروط", it.condition), block("المستندات", it.document), block("انتبه", it.know)) : null,
-    steps ? [h("h3", {}, "الخطوات من الدخول حتى الإرسال"), steps] : null,
+    it.step.length ? [h("h3", {}, "الخطوات من الدخول حتى الإرسال"), f.message ? null : datesView(s), stepsView(it.step, key && `${key}:${s.code}`)] : null,
     it.after.length ? [h("h3", {}, "بعد التقديم والمتابعة"), itemList(it.after)] : null,
     it.fee.length || it.duration.length ? h("dl", { class: "kv" },
       it.fee.map((i) => [h("dt", {}, "رسوم الخدمة الإلكترونية"), h("dd", {}, i.text, " ", sourceLink(i))]),
@@ -50,45 +82,62 @@ function lawRef(r) {
     r.warning ? [" ", h("span", { class: "badge warn" }, r.warning)] : null), h("blockquote", { class: "small" }, r.quote));
 }
 
-function resultView(r) {
+function resultView(r, key) {
   const law = r.points.length || r.court;
   return [
-    h("div", { class: "notice" }, h("p", { class: "question" }, r.title), r.court ? h("p", {}, "الجهة: ", h("strong", {}, r.court)) : null),
+    h("div", { class: "notice" }, h("p", { class: "question", id: "svcr", tabindex: "-1" }, r.title), r.court ? h("p", {}, "الجهة: ", h("strong", {}, r.court)) : null),
     law ? h("section", { class: "section" }, h("h3", {}, "الإجراء النظامي"), h("p", { class: "small muted" }, "ما تقوله الأنظمة عن مسارك. افتح السند لترى نص المادة."),
       r.points.map((p) => h("div", { class: "point" }, h("p", {}, p.text, [...new Set(p.refs.map((x) => x.warning).filter(Boolean))].map((w) => [" ", h("span", { class: "badge warn" }, w)])), h("details", {}, h("summary", { class: "small" }, "السند النظامي"), p.refs.map(lawRef))))) : null,
     r.gaps.length ? h("div", { class: "notice warn" }, h("strong", {}, "ما لا نؤكده"), h("ul", {}, r.gaps.map((g) => h("li", {}, g)))) : null,
-    r.service ? h("section", { class: "section" }, h("h3", {}, "طريقة التقديم الإلكتروني"), serviceView(r.service)) : null,
+    r.service ? h("section", { class: "section" }, h("h3", {}, "طريقة التقديم الإلكتروني"), serviceView(r.service, key)) : null,
   ];
 }
 
-/* يعرض السؤال التالي أو النتيجة. submit(answers) يعيد حالة جديدة من الخادم. */
-function procedureView(box, d, submit) {
-  const err = h("div");
-  const go = async (answers) => {
-    try { procedureView(box, await submit(answers), submit); } catch (ex) { err.replaceChildren(errorBox(ex)); }
-  };
-  const back = d.given.length ? h("details", { open: !!d.question }, h("summary", { class: "small" }, `إجاباتك (${d.given.length})`),
-    h("ul", { class: "small" }, d.given.map((g, i) => h("li", {}, g.question, " — ", h("strong", {}, g.answer), " ",
-      h("button", { class: "ref", onclick: () => go(Object.fromEntries(d.given.slice(0, i).map((x) => [x.key, d.answers[x.key]]))) }, "تغيير"))))) : null;
-  const nq = d.question;
-  box.replaceChildren(
-    back,
-    nq ? h("div", {}, h("p", { class: "muted small" }, `سؤال ${nq.number} (بحد أقصى ${nq.max})`), h("p", { class: "question", id: "svcq" }, nq.question), h("p", { class: "why" }, "لماذا نسأل؟ ", nq.why),
-      h("div", { class: "svc-options", role: "group", "aria-labelledby": "svcq" }, nq.options.map((o) =>
-        h("button", { class: o.code === "unknown" ? "btn ghost" : "btn secondary", onclick: () => go({ ...d.answers, [nq.key]: o.code }) }, o.label)))) : null,
-    d.result ? resultView(d.result) : null,
-    d.message ? h("div", { class: "notice" }, d.message) : null,
-    d.topic !== "money_claim" ? h("button", { class: "btn ghost", onclick: () => startMoney(box, submit) }, "طلبي مبلغ مالي، ساعدني في تحديد المسار") : null,
-    err);
+function questionView(nq, chosen, choose) {
+  const groups = [];
+  for (const o of nq.options) {
+    if (!groups.length || groups[groups.length - 1].name !== (o.group || null)) groups.push({ name: o.group || null, options: [] });
+    groups[groups.length - 1].options.push(o);
+  }
+  return h("div", {}, h("p", { class: "muted small" }, `سؤال ${nq.number} (بحد أقصى ${nq.max})`), h("h3", { class: "question", id: "svcq", tabindex: "-1" }, nq.question), h("p", { class: "why" }, "لماذا نسأل؟ ", nq.why),
+    h("div", { class: "svc-options", role: "group", "aria-labelledby": "svcq" }, groups.map((g) => [g.name ? h("h4", {}, g.name) : null, g.options.map((o) =>
+      h("button", { class: o.code === "unknown" ? "btn ghost" : "btn secondary", "aria-pressed": chosen === undefined ? null : String(o.code === chosen), onclick: () => choose(o.code) }, o.label))])));
 }
 
-async function startMoney(box, submit) {
-  try { procedureView(box, await api("/services/ask", { body: { topic: "money_claim" } }), submit); } catch (ex) { box.append(errorBox(ex)); }
+/* يعرض السؤال التالي أو النتيجة. submit(answers, topic) يعيد حالة جديدة من الخادم.
+   أثناء التغيير تبقى كل الإجابات (kept)، والخادم يستعمل منها ما يسأل عنه المسار الجديد. */
+function procedureView(box, d, submit, { key = null, focus = false, edit = null } = {}) {
+  const err = h("div", { "aria-live": "polite" });
+  const show = (state, extra) => procedureView(box, state, submit, { key, focus: true, ...extra });
+  const answer = async (k, code) => {
+    box.querySelectorAll(".svc-options button").forEach((b) => { b.disabled = true; }); // ضغطة ثانية لا تسبق الأولى
+    try { show(await submit({ ...d.kept, [k]: code }, d.topic)); } catch (ex) {
+      box.querySelectorAll(".svc-options button").forEach((b) => { b.disabled = false; });
+      err.replaceChildren(errorBox(ex));
+    }
+  };
+  const nq = edit || d.question;
+  box.replaceChildren(...[
+    d.given.length && !edit ? h("details", { class: "svc-given", open: !!d.question }, h("summary", { class: "small" }, `إجاباتك (${d.given.length})`),
+      h("ul", { class: "small" }, d.given.map((g) => h("li", {}, g.question, " — ", h("strong", {}, g.answer), " ",
+        h("button", { class: "ref", "aria-label": `تغيير إجابة: ${g.question}`, onclick: () => show(d, { edit: g }) }, "تغيير"))))) : null,
+    edit ? h("p", { class: "small muted" }, "غيّر هذه الإجابة وحدها. إجاباتك الأخرى محفوظة.") : null,
+    nq ? questionView(nq, edit ? edit.code : undefined, (code) => answer(nq.key, code)) : null,
+    edit ? h("button", { class: "btn ghost", onclick: () => show(d) }, "إلغاء التغيير") : null,
+    d.result && !edit ? resultView(d.result, key) : null,
+    d.message ? h("div", { class: "notice", id: "svcm", tabindex: "-1" }, d.message) : null,
+    d.topic !== "money_claim" && !edit ? h("button", { class: "btn ghost", onclick: () => startMoney(box, submit, key) }, "طلبي مبلغ مالي، ساعدني في تحديد المسار") : null,
+    err].flat(Infinity).filter(Boolean));
+  if (focus) (box.querySelector("#svcq") || box.querySelector("#svcr") || box.querySelector("#svcm"))?.focus();
+}
+
+async function startMoney(box, submit, key) {
+  try { procedureView(box, await api("/services/ask", { body: { topic: "money_claim" } }), submit, { key, focus: true }); } catch (ex) { box.append(errorBox(ex)); }
 }
 
 function procedureCard(caseId) {
   const body = h("div", {}, loading());
-  api(`/cases/${caseId}/procedure`).then((d) => procedureView(body, d, (answers) => api(`/cases/${caseId}/procedure`, { method: "PUT", body: { answers } })))
+  api(`/cases/${caseId}/procedure`).then((d) => procedureView(body, d, (answers, topic) => api(`/cases/${caseId}/procedure`, { method: "PUT", body: { answers, topic } }), { key: caseId }))
     .catch((e) => body.replaceChildren(errorBox(e)));
   return h("div", { class: "card procedure" }, h("h2", {}, "كيف أقدّم؟ خطوات الإجراء"),
     h("p", { class: "muted small" }, "هذه البطاقة منفصلة عن التحليل القانوني: تبيّن أين تقدّم وكيف، من أدلة الجهات الرسمية."), body);
@@ -113,8 +162,8 @@ async function pageServices(code) {
   const ta = h("textarea", { id: "svc-text", maxlength: 8000, style: "min-height:90px", placeholder: "مثال: سلفت شخصاً 50 ألف ريال ولم يرجعها، كيف أطالبه؟" });
   const out = h("div", {}, h("p", { class: "muted" }, "ستظهر هنا الأسئلة ثم الخطوات."));
   const ask = async (text) => {
-    const submit = (answers) => api("/services/ask", { body: { text, answers, topic: "money_claim" } });
-    try { procedureView(out, await api("/services/ask", { body: { text } }), submit); } catch (ex) { out.replaceChildren(errorBox(ex)); }
+    const submit = (answers, topic) => api("/services/ask", { body: { text, answers, topic } });
+    try { procedureView(out, await api("/services/ask", { body: { text } }), submit, { focus: true }); } catch (ex) { out.replaceChildren(errorBox(ex)); }
   };
   render(h("h1", {}, "دليل الخدمات والإجراءات"),
     h("p", { class: "muted" }, "اكتب ما تريد إنجازه، ونحدد لك الطريق وخطوات التقديم من الأدلة الرسمية. ما لم نوثقه نقول لك إننا لم نوثقه."),

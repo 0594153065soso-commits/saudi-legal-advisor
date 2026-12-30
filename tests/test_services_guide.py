@@ -4,6 +4,7 @@ import itertools
 import json
 import re
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,8 @@ FILES = sorted(guide.DATA.glob("*.json"))
 LAWS = {t: {} for t, _, _ in route.REFS.values()}
 for _t, _n, _p in route.REFS.values():
     LAWS[_t].setdefault(_n, []).append(_p)
+# نص المواد الكامل كما في المكتبة لما تُبنى عليه المدد والاختصاص، كي تُكشف القراءة المبتورة للمادة
+FULL = json.loads((Path(__file__).parent / "fixtures" / "limit_articles.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -26,7 +29,7 @@ def laws(client):
             v = c.execute("INSERT INTO document_versions(document_id, version_no, full_text, sha256, review_status) VALUES (?,1,'','','approved')", (d,)).lastrowid
             c.execute("UPDATE documents SET current_version_id=? WHERE id=?", (v, d))
             for no, phrases in arts.items():
-                c.execute("INSERT INTO articles(version_id, document_id, article_no, label, text, norm_text, position) VALUES (?,?,?,?,?,'',?)", (v, d, no, f"المادة ({no})", "\n".join(phrases), no))
+                c.execute("INSERT INTO articles(version_id, document_id, article_no, label, text, norm_text, position) VALUES (?,?,?,?,?,'',?)", (v, d, no, f"المادة ({no})", FULL.get(title, {}).get(str(no)) or "\n".join(phrases), no))
             ids[title] = (d, v)
     yield ids
     with db.tx() as c:
@@ -160,6 +163,9 @@ def test_after_90_days_steps_are_not_called_current(client, on):
     on(first + timedelta(days=91))
     f = client.get("/api/services/lawsuit").json()["freshness"]
     assert (f["state"], f["current"], f["last_verified_on"]) == ("stale", False, "2026-12-30") and "90" in f["message"]
+    d = client.get("/api/services/lawsuit").json()
+    assert d["items"]["step"] == d["items"]["fee"] == d["items"]["duration"] == d["notes"] == [] and d["service_url"].startswith("https://najiz.sa/")
+    assert len(client.get("/api/admin/services/lawsuit", headers=admin_headers(client)).json()["items"]["step"]) == 12
 
 
 def test_staff_record_a_check_and_a_changed_service_hides_its_old_steps(client, user):
@@ -169,7 +175,7 @@ def test_staff_record_a_check_and_a_changed_service_hides_its_old_steps(client, 
     try:
         client.post(url, json={"status": "unreachable", "note": "الموقع لا يفتح"}, headers=h)
         d = client.get("/api/services/lawsuit").json()
-        assert not d["freshness"]["current"] and d["items"]["step"]
+        assert not d["freshness"]["current"] and d["items"]["step"] == [] and "الرسمية" in d["freshness"]["message"]
         client.post(url, json={"status": "changed", "note": "تغير اسم الباقة"}, headers=h)
         d = client.get("/api/services/lawsuit").json()
         assert d["notes"] == []
@@ -193,9 +199,9 @@ def test_never_more_than_five_questions_each_with_dont_know():
         assert route.options(key)[-1] == {"code": "unknown", "label": "لا أعرف"}
 
 
-def decide(*codes):
+def decide(*codes, side="mine"):
     a = {}
-    for code in codes:
+    for code in (side, *codes):
         nq = route.next_question(a)
         assert code in {o["code"] for o in nq["options"]}, (nq["key"], code)
         a[nq["key"]] = code
@@ -205,16 +211,25 @@ def decide(*codes):
 
 @pytest.mark.parametrize("codes, outcome, court, service", [
     (("judgment", "yes", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
-    (("cheque", "company"), "enforcement", "محكمة التنفيذ", "enforcement"),
+    (("cheque", "recent", "company"), "enforcement", "محكمة التنفيذ", "enforcement"),
     (("note_registered", "unknown", "unknown"), "enforcement", "محكمة التنفيذ", "enforcement"),
     (("note_old", "yes", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
     (("note_new", "yes", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
     (("ordinary", "yes", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
     (("none", "yes", "deceased", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
     (("ordinary", "yes", "company", "traders"), "lawsuit", "المحكمة التجارية", "lawsuit"),
-    (("ordinary", "yes", "company", "vs_trader", "yes"), "lawsuit", "المحكمة التجارية", "lawsuit"),
-    (("ordinary", "yes", "company", "vs_trader", "no"), "lawsuit", "المحكمة العامة", "lawsuit"),
-    (("ordinary", "yes", "company", "vs_trader", "unknown"), "lawsuit", None, "lawsuit"),
+    (("ordinary", "yes", "company", "vs_trader_high"), "lawsuit", "المحكمة التجارية", "lawsuit"),
+    (("ordinary", "yes", "company", "vs_trader_low"), "lawsuit", "المحكمة العامة", "lawsuit"),
+    (("ordinary", "yes", "person", "partnership"), "lawsuit", "المحكمة التجارية", "lawsuit"),
+    (("ordinary", "yes", "company", "trader_vs_person"), "lawsuit", None, "lawsuit"),
+    (("ordinary", "yes", "company", "personal"), "lawsuit", None, "lawsuit"),
+    (("ordinary", "yes", "unknown", "personal"), "lawsuit", None, "lawsuit"),
+    (("judgment_fast", "yes", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
+    (("judgment_open",), "not_final", None, None),
+    (("arbitration",), "outside", None, None),
+    (("foreign",), "outside", None, None),
+    (("cheque", "old"), "blocked", None, None),
+    (("cheque", "late", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
     (("ordinary", "yes", "person", "trader_vs_person"), "lawsuit", "المحكمة العامة", "lawsuit"),
     (("ordinary", "yes", "person", "unknown"), "lawsuit", None, "lawsuit"),
     (("ordinary", "yes", "company", "wage"), "outside", "المحكمة العمالية", None),
@@ -225,7 +240,7 @@ def decide(*codes):
     (("judgment", "old"), "blocked", None, None),
     (("ordinary", "old", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
     (("judgment", "yes", "government"), "outside", "محكمة التنفيذ الإدارية", None),
-    (("cheque", "government"), "outside", "محكمة التنفيذ الإدارية", None),
+    (("cheque", "recent", "government"), "outside", "محكمة التنفيذ الإدارية", None),
     (("ordinary", "yes", "government"), "outside", "المحكمة الإدارية (ديوان المظالم) إن كان المبلغ عن عقد مع الجهة", None),
     (("unknown",), "undetermined", None, None),
 ])
@@ -246,12 +261,12 @@ def test_no_route_without_its_legal_basis(laws):
     title, (doc, version) = route.ENF, laws[route.ENF]
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='repealed' WHERE id=?", (doc,))
-    r = decide("cheque", "person")
+    r = decide("cheque", "recent", "person")
     assert r["outcome"] == "unverified_basis" and r["service"] is None and r["court"] is None and r["points"] == []
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='in_force' WHERE id=?", (doc,))
         c.execute("UPDATE articles SET text='نص آخر' WHERE version_id=? AND article_no=18", (version,))
-    r = decide("cheque", "person")
+    r = decide("cheque", "recent", "person")
     assert r["outcome"] == "enforcement" and any("سقطت" in g for g in r["gaps"])
     assert not any("بدأت إجراءات التنفيذ الجبري" in p["text"] for p in r["points"])
 
@@ -259,7 +274,7 @@ def test_no_route_without_its_legal_basis(laws):
 def test_unsettled_law_is_shown_with_a_warning(laws):
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='unverified' WHERE id=?", (laws[route.ENF_REG][0],))
-    ref = next(p for p in decide("cheque", "company")["points"] if "أخطرها" in p["text"])["refs"][0]
+    ref = next(p for p in decide("cheque", "recent", "company")["points"] if "أخطرها" in p["text"])["refs"][0]
     assert "غير" in ref["warning"] or "لم" in ref["warning"]
 
 
@@ -273,7 +288,7 @@ def test_old_paper_note_exception_ends(laws, on):
 
 
 def test_service_fee_is_not_confused_with_judicial_costs(laws):
-    for r in (decide("cheque", "person"), decide("ordinary", "yes", "person", "personal")):
+    for r in (decide("cheque", "recent", "person"), decide("ordinary", "yes", "person", "personal")):
         assert [f["text"] for f in r["service"]["items"]["fee"]] == ["مجانية"]
         assert any("التكاليف القضائية شيء آخر" in p["text"] for p in r["points"])
 
@@ -296,6 +311,12 @@ def test_service_fee_is_not_confused_with_judicial_costs(laws):
     ("علي ديون وابي اعسار", None), ("البنك رفع علي قضية قرض", None), ("واحد يطالبني بمبلغ مو صحيح", None), ("صاحبي يطالبني بدين سددته", None),
     ("وقعت سند لأمر وأنا مجبر", None), ("كيف أوقف طلب تنفيذ ضدي", None), ("رفعوا علي طلب تنفيذ", None), ("وقفوا خدماتي بسبب طلب تنفيذ", None),
     ("رفعوا علي دعوى وش أسوي", None), ("كيف ألغي دعوى", None), ("كيف أعترض على حكم في قضية", None),
+    # يحتمل الطرفين: نسأل ولا نخمّن
+    ("تنفيذ حكم علي بمبلغ 30 الف", "enforcement"), ("كيف أسدد طلب تنفيذ", "enforcement"), ("ما سددت القرض وش يصير لي", "money_claim"),
+    ("كتبت شيك بدون رصيد لواحد", "money_claim"), ("أنا كفيل وصاحبي ما سدد القرض", "money_claim"), ("انا ما سددت الايجار والمؤجر يبي يطردني", "money_claim"),
+    ("المدين قدم اعسار وانا لي عنده 50 ألف", "money_claim"), ("لي دين على شخص اعلن اعساره", "money_claim"),
+    ("واحد استدان مني 10 آلاف وينكر", "money_claim"), ("الشركة ما دفعت لنا قيمة البضاعة، احنا مؤسسة", "money_claim"),
+    ("ابوي توفى وله دين عند واحد كيف نطالبه", "money_claim"), ("دفعت للمقاول 80 ألف وهرب", "money_claim"),
     # كلمات متشابهة في موضوع آخر
     ("أبغى قرض عقاري", None), ("كم مبلغ غرامة قطع الإشارة", None), ("أبغى أدفع فاتورة الكهرباء", None), ("الدين الإسلامي وش يقول", None),
     ("حكم الدين في الربا", None), ("كم رواتب العسكريين", None), ("اللجنة المالية في الشركة", None), ("بطاقة دعوة زواج", None), ("الدعوة إلى الله", None),
@@ -306,7 +327,9 @@ def test_understands_the_request_or_says_it_has_no_guide(client, laws, text, top
     assert r["topic"] == topic
     if topic is None:
         assert r["message"] in (route.NO_GUIDE, route.DEBTOR_SIDE) and r["result"] is None and r["question"] is None
-    elif topic == "lawsuit":
+    elif topic in ("money_claim", "enforcement"):  # لا خطوات لأحد قبل أن نعرف هل المبلغ له أم عليه
+        assert r["question"]["key"] == "side" and r["result"] is None
+    else:
         assert r["result"]["service"]["code"] == "lawsuit" and r["result"]["court"] is None
 
 
@@ -319,9 +342,93 @@ def said(r):
     return " ".join([p["text"] for p in r["points"]] + r["gaps"])
 
 
+def test_nobody_gets_steps_before_saying_whose_money_it_is(client, laws):
+    for text in ("تنفيذ حكم علي بمبلغ 30 الف", "عندي حكم نهائي وأبي أنفذه"):
+        r = client.post("/api/services/ask", json={"text": text, "answers": {"side": "against"}}).json()
+        assert r["result"]["outcome"] == "debtor" and r["result"]["service"] is None
+        assert client.post("/api/services/ask", json={"text": text, "answers": {"side": "unknown"}}).json()["result"]["service"] is None
+        assert client.post("/api/services/ask", json={"text": text, "answers": {"side": "mine"}}).json()["result"]["service"]["code"] == "enforcement"
+    assert decide(side="against")["service"] is None and decide(side="unknown")["outcome"] == "undetermined"
+    for a in PATHS:
+        if a["side"] != "mine":
+            assert list(a) == ["side"]
+
+
+def test_mentioned_insolvency_is_not_passed_over(client, laws):
+    body = {"text": "المدين قدم اعسار وانا لي عنده 50 ألف", "answers": {"side": "mine", "instrument": "judgment", "due": "yes", "debtor": "person"}}
+    assert any("الإعسار" in g for g in client.post("/api/services/ask", json=body).json()["result"]["gaps"])
+
+
+def test_merchant_limit_is_one_year_or_ten_with_a_written_bond(laws):
+    for due in ("yes", "old"):
+        r = decide("ordinary", due, "person", "trader_vs_person")
+        p = next(p for p in r["points"] if "سنة" in p["text"] and "التاجر" in p["text"])
+        assert "سند" in p["text"] and "عشر سنوات" in p["text"] and [x["label"] for x in p["refs"]] == ["المادة (297)", "المادة (298)"]
+        assert not any(x["label"] == "المادة (295)" for q in r["points"] for x in q["refs"])
+
+
+def test_bill_of_exchange_drawer_limit_is_one_year(laws):
+    p = next(p for p in decide("note_registered", "yes", "person")["points"] if "3 سنوات" in p["text"])
+    assert "القابل" in p["text"] and "الساحب" in p["text"] and "سنة" in p["text"] and "محرر السند لأمر" in p["text"]
+
+
+def test_late_cheque_is_warned_and_unknown_age_is_not_passed_over(laws):
+    assert any("7 أشهر" in g for g in decide("cheque", "late", "person")["gaps"])
+    assert any("تاريخ الشيك" in g for g in decide("cheque", "unknown", "person")["gaps"])
+
+
+def test_contradicting_or_missing_facts_leave_the_court_open(laws):
+    for codes in (("company", "trader_vs_person"), ("company", "personal"), ("unknown", "personal")):
+        r = decide("ordinary", "yes", *codes)
+        assert r["court"] is None and any("لم تتحدد المحكمة" in g for g in r["gaps"])
+    assert any("جهة حكومية" in g for g in decide("cheque", "recent", "unknown")["gaps"])
+
+
+def test_partnership_dispute_is_commercial_but_real_estate_shares_are_not_assumed(laws):
+    r = decide("ordinary", "yes", "person", "partnership")
+    assert "عقد مشاركة" in said(r) and any("عقار" in g for g in r["gaps"]) and "محامٍ" in said(r)
+
+
+def test_small_commercial_claims_go_up_to_one_million(laws):
+    p = next(p for p in decide("ordinary", "yes", "company", "vs_trader_high")["points"] if "مصالحة" in p["text"])
+    assert "مليون" in p["text"] and "المادة (237)" in [x["label"] for x in p["refs"]]
+
+
+def test_place_of_the_court_when_the_defendant_has_no_residence(laws):
+    for codes in (("person", "personal"), ("company", "traders")):
+        assert "ليس له مكان إقامة في المملكة" in said(decide("ordinary", "yes", *codes))
+
+
+def test_changing_an_answer_keeps_the_others(client, laws):
+    full = {"side": "mine", "instrument": "ordinary", "due": "yes", "debtor": "person", "origin": "personal"}
+    r = client.post("/api/services/ask", json={"topic": "money_claim", "answers": full | {"instrument": "cheque"}}).json()
+    assert r["question"]["key"] == "cheque_age" and r["answers"] == {"side": "mine", "instrument": "cheque"}
+    assert r["kept"] == full | {"instrument": "cheque"}
+    r = client.post("/api/services/ask", json={"topic": "money_claim", "answers": r["kept"] | {"instrument": "none"}}).json()
+    assert r["result"]["outcome"] == "lawsuit" and r["answers"]["origin"] == "personal"
+    g = r["given"][1]
+    assert g["key"] == "instrument" and g["code"] == "none" and g["number"] == 2 and g["why"] and {"code", "label"} <= set(g["options"][0])
+    a, _ = make_user(client, plan="pro")
+    url = f"/api/cases/{new_case(client, a, 'سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن')}/procedure"
+    client.put(url, json={"answers": full}, headers=a)
+    assert client.put(url, json={"answers": full | {"instrument": "cheque"}}, headers=a).status_code == 200
+    assert client.get(url, headers=a).json()["kept"]["origin"] == "personal"  # تبقى بعد إعادة الفتح
+    assert client.put(url, json={"answers": {"origin": "مخترع"}}, headers=a).status_code == 400
+
+
+def test_enforcement_case_stays_an_enforcement_request(client, laws):
+    a, _ = make_user(client, plan="pro")
+    url = f"/api/cases/{new_case(client, a, 'كيف أقدم طلب تنفيذ حكم حضانة صادر لي من المحكمة')}/procedure"
+    d = client.get(url, headers=a).json()
+    assert d["topic"] == "enforcement" and d["question"]["key"] == "side"
+    r = client.put(url, json={"answers": {"side": "mine"}, "topic": "enforcement"}, headers=a).json()
+    assert r["result"]["service"]["code"] == "enforcement" and client.get(url, headers=a).json()["result"] == r["result"]
+    assert client.put(url, json={"answers": {"side": "mine"}, "topic": "money_claim"}, headers=a).json()["question"]["key"] == "instrument"
+
+
 def test_cheque_is_payable_on_sight_and_its_short_limits_are_shown(laws):
-    assert route.path({"instrument": "cheque"}) == ["instrument", "debtor"]
-    r = decide("cheque", "person")
+    assert route.path({"side": "mine", "instrument": "cheque", "cheque_age": "recent"}) == ["side", "instrument", "cheque_age", "debtor"]
+    r = decide("cheque", "recent", "person")
     labels = {(x["title"], x["label"]) for p in r["points"] for x in p["refs"]}
     assert {(route.PAPERS, f"المادة ({n})") for n in (102, 103, 116)} <= labels
     assert "6 أشهر" in said(r) and "10 سنوات" in said(r) and any("المدد" in g for g in r["gaps"])
@@ -333,9 +440,9 @@ def test_three_year_limit_is_shown_for_every_note(laws):
     assert "3 سنوات" not in said(decide("judgment", "yes", "person"))
 
 
-def test_unknown_amount_explains_the_500k_line(laws):
-    r = decide("ordinary", "yes", "company", "vs_trader", "unknown")
-    assert r["court"] is None and "500 ألف" in said(r) and "بين تاجرين" not in said(r)
+def test_unknown_origin_explains_the_500k_line(laws):
+    r = decide("ordinary", "yes", "company", "unknown")
+    assert r["court"] is None and "500 ألف" in said(r) and "بين تاجرين" in said(r)
 
 
 def test_old_commercial_claim_is_not_measured_by_the_civil_ten_years(laws):
@@ -359,32 +466,32 @@ def test_changing_the_first_answer_keeps_the_questions_open(client, laws):
     cid = new_case(client, a, "وصف لا يذكر نوع المطالبة ولا ما الذي أريد إنجازه بالضبط هنا")
     url = f"/api/cases/{cid}/procedure"
     assert client.get(url, headers=a).json()["topic"] is None
-    client.put(url, json={"answers": {"instrument": "judgment"}}, headers=a)
+    client.put(url, json={"answers": {"side": "mine", "instrument": "judgment"}}, headers=a)
     r = client.put(url, json={"answers": {}}, headers=a).json()
-    assert r["topic"] == "money_claim" and r["question"]["key"] == "instrument"
+    assert r["topic"] == "money_claim" and r["question"]["key"] == "side"
 
 
 def test_saved_procedure_answers_are_readable_for_the_data_export(client):
     a, _ = make_user(client, plan="pro")
     cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
     assert route.saved_answers(cid) == []
-    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"instrument": "ordinary", "due": "yes"}}, headers=a)
-    assert route.saved_answers(cid) == [{"question": "ما الذي يثبت المبلغ لديك؟", "answer": "عقد عادي أو فاتورة أو تحويل بنكي أو رسائل"},
+    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"side": "mine", "instrument": "ordinary", "due": "yes"}}, headers=a)
+    assert route.saved_answers(cid) == [{"question": "المبلغ لك أم عليك؟", "answer": "لي: أريد أن يصلني"}, {"question": "ما الذي يثبت المبلغ لديك؟", "answer": "عقد عادي أو فاتورة أو تحويل بنكي أو رسائل"},
                                         {"question": "هل حلّ موعد السداد؟", "answer": "نعم، ولم تمض عليه 10 سنوات"}]
 
 
 def test_my_data_export_has_the_saved_procedure(client):
     a, _ = make_user(client, plan="pro")
     cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
-    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"instrument": "cheque"}}, headers=a)
+    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"side": "mine", "instrument": "cheque"}}, headers=a)
     case = next(c for c in client.get("/api/me/export", headers=a).json()["cases"] if c["id"] == cid)
-    assert case["procedure_answers"] == [{"question": "ما الذي يثبت المبلغ لديك؟", "answer": "شيك"}]
+    assert case["procedure_answers"] [1:] == [{"question": "ما الذي يثبت المبلغ لديك؟", "answer": "شيك"}]
 
 
 def test_deleting_the_account_deletes_the_saved_procedure(client):
     a, _ = make_user(client, plan="pro")
     cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
-    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"instrument": "cheque"}}, headers=a)
+    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"side": "mine", "instrument": "cheque"}}, headers=a)
     assert client.post("/api/me/delete", json={"password": "Passw0rd1234"}, headers=a).status_code == 200
     assert db.q1("SELECT 1 FROM case_procedures WHERE case_id=?", (cid,)) is None
 
@@ -402,7 +509,7 @@ def test_deleted_staff_leaves_the_check_without_an_identity(client):
 
 
 def test_answers_out_of_order_or_unknown_are_ignored():
-    assert route.clean({"amount": "yes", "instrument": "cheque", "origin": "bank", "due": "ربما"}) == {"instrument": "cheque"}
+    assert route.clean({"amount": "yes", "side": "mine", "instrument": "cheque", "origin": "bank", "due": "ربما"}) == {"side": "mine", "instrument": "cheque"}
 
 
 # ------------------------------------------------------------------ القضية والعزل
@@ -411,8 +518,8 @@ def test_case_procedure_is_private_separate_from_analysis_and_deleted_with_the_c
     cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
     before = analyze(client, a, cid)
     url = f"/api/cases/{cid}/procedure"
-    assert client.get(url, headers=a).json()["question"]["key"] == "instrument"
-    answers = {"instrument": "ordinary", "due": "yes", "debtor": "person", "origin": "personal"}
+    assert client.get(url, headers=a).json()["question"]["key"] == "side"
+    answers = {"side": "mine", "instrument": "ordinary", "due": "yes", "debtor": "person", "origin": "personal"}
     assert client.put(url, json={"answers": answers}, headers=a).json()["result"]["outcome"] == "lawsuit"
     assert client.get(url, headers=a).json()["answers"] == answers
     assert client.get(url, headers=b).status_code == 404 and client.put(url, json={"answers": {}}, headers=b).status_code == 404 and client.get(url).status_code == 401
