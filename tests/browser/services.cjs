@@ -44,6 +44,12 @@ const ok = (cond, what) => { console.log(cond ? "✓" : "✗", what); if (!cond)
     await page.locator(".svc-options").getByRole("button", { name: "لم تُعقد الجلسة الأولى بعد", exact: true }).click();
     ok(await focused("svcr") && (await page.locator("#svc-out").innerText()).includes("مذكرة الدفاع الأولى"), say("المدعى عليه يرى مذكرة الدفاع لا رفع الدعوى"));
 
+    await ask("وصلني إخطار مطالبة مالية"); await page.waitForFunction(() => (document.querySelector("#svcq") || {}).innerText?.includes("ينطبق عليك"));
+    ok(await page.locator("#svc-out details.stage").count() === 0, say("خدمة طُلبت باسمها: سؤال قبل الخطوات"));
+    await page.locator(".svc-options").getByRole("button", { name: "وصلني إخطار يطالبني أنا", exact: true }).click();
+    ok(await focused("svcr") && !(await page.locator("#svc-out").innerText()).includes("أرسل إخطار") && (await page.locator("#svcr").innerText()).includes("منصة التسوية"), say("من وصله الإخطار لا يرى خطوات إرساله"));
+    await fits("نتيجة الطرف الآخر");
+
     await ask("أبغى أجدد رخصة القيادة"); await page.waitForSelector("#svcm");
     ok(await page.locator("#svc-out details.stage").count() === 0 && (await page.locator("#svcm").innerText()).includes("لا نخمّن"), say("خدمة غير موثقة: لا خطوات"));
     ok(await page.locator("#svc-out .svc-authorities a[href^='https://www.absher.sa']").count() === 1, say("خدمة غير موثقة: رابط الجهة الرسمية"));

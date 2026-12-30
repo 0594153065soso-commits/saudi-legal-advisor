@@ -329,7 +329,7 @@ def test_understands_the_request_or_says_it_has_no_guide(client, laws, text, top
     if topic is None:
         assert r["message"] in (route.NO_GUIDE, route.EXISTING) and r["result"] is None and r["question"] is None
     else:  # لا خطوات لأحد قبل أن نعرف هل المبلغ له أم عليه، وهل يرفع دعوى أم يرد عليها
-        assert r["question"]["key"] == ("role" if topic == "lawsuit" else "side") and r["result"] is None if topic in route.KINDS else r["result"]["service"]["code"] == topic
+        assert r["question"]["key"] == ("role" if topic == "lawsuit" else "side") and r["result"] is None if topic in route.KINDS else r["question"]["key"] == "confirm_" + topic
 
 
 @pytest.mark.parametrize("text", ["كيف اقدم رد على دعوى", "كيف اقدم مذكرة دفاع في دعوى", "ابي اسجل دخول القضية انا المدعى عليه", "ابي اقدم على القضية المرفوعة علي", "كيف أرفع دعوى"])
@@ -596,7 +596,7 @@ def test_public_consultation_stores_nothing(client):
 AGAINST = [
     ({"received": "lawsuit", "session": "before"}, "defence_memo"), ({"received": "lawsuit", "session": "after"}, "memo"), ({"received": "lawsuit", "session": "judged"}, "objection"),
     ({"received": "lawsuit", "session": "unknown"}, None), ({"received": "notice"}, "settlement"), ({"received": "nothing"}, "reconciliation"), ({"received": "unknown"}, None),
-    ({"received": "enforcement", "need": "paid"}, "payment_proof"), ({"received": "enforcement", "need": "time"}, "postpone"), ({"received": "enforcement", "need": "dispute"}, None),
+    ({"received": "enforcement", "need": "paid"}, "payment_proof"), ({"received": "enforcement", "need": "time"}, "postpone"), ({"received": "enforcement", "need": "dispute"}, None), ({"received": "enforcement", "need": "debt"}, None),
     ({"received": "enforcement", "need": "cannot", "trade": "yes"}, "bankruptcy"), ({"received": "enforcement", "need": "cannot", "trade": "no"}, None),
     ({"received": "enforcement", "need": "cannot", "trade": "unknown"}, None), ({"received": "enforcement", "need": "unknown"}, None),
 ]
@@ -629,11 +629,61 @@ def test_disputing_an_enforcement_does_not_stop_it(laws):
     ("كيف أنقل ملكية شقة", "property_transfer"), ("فصلوني من العمل تعسفياً", "labour_settlement"), ("كيف أشتكي في مكتب العمل", "labour_settlement"),
     ("ابغى ارفع قضية عمالية", "labour_settlement"), ("كيف أقدم بلاغ تجاري", "commercial_report"), ("متجر إلكتروني غشني كيف أشتكي عليه", "commercial_report"),
     ("ابي اقدم طلب صلح", "reconciliation"), ("كيف أرسل إخطار مطالبة مالية", "claim_notice"), ("ابي اتنازل عن طلب التنفيذ", "end_enforcement"), ("كيف أستأنف حكم", "objection"),
-    ("كيف أثبت سداد طلب تنفيذ", "payment_proof"), ("كيف اقدم طلب افلاس لمؤسستي", "bankruptcy"),
+    ("كيف أثبت سداد طلب تنفيذ", "payment_proof"), ("خسرت القضية وابي استأنف", "objection"), ("ابغى اقدم استئناف على حكم", "objection"), ("خصمي قدم استئناف على حكم لصالحي", "objection"), ("ابي امهال من محكمة التنفيذ", "postpone"), ("راعي المحل رفع علي شكوى في مكتب العمل", "labour_settlement"),
+    ("الشركة فصلتني بدون سبب", "labour_settlement"), ("ابي ابيع بيتي كيف افرغه", "property_transfer"), ("ابي اقفل طلب التنفيذ لانه سدد لي", "end_enforcement"), ("سددت المبلغ لطالب التنفيذ بتحويل", "payment_proof"), ("كيف اقدم طلب افلاس لمؤسستي", "bankruptcy"),
 ])
 def test_other_documented_services_are_found(client, laws, text, code):
     r = client.post("/api/services/ask", json={"text": text}).json()
-    assert r["topic"] == code and r["result"]["service"]["code"] == code and r["result"]["service"]["items"]["step"] and r["question"] is None
+    assert r["topic"] == code and r["result"] is None and r["question"]["key"] == "confirm_" + code  # لا خطوات قبل أن نعرف أنه صاحب الطلب
+    r = client.post("/api/services/ask", json={"text": text, "topic": code, "answers": {"confirm_" + code: "yes"}}).json()
+    assert r["result"]["service"]["code"] == code and r["result"]["service"]["items"]["step"]
+
+
+# جمل وجدها المراجع المستقل: صاحبها هو الطرف الآخر
+@pytest.mark.parametrize("text", ["وصلني اخطار مطالبة مالية وش اسوي", "جاني اخطار مطالبة من شركة", "المحامي ارسل لي اخطار مطالبة", "موظف اشتكاني في مكتب العمل",
+    "عاملي اشتكى علي في مكتب العمل وش الحل", "موظفتي تدعي اني فصلتها فصل تعسفي", "كسبت القضية وخصمي اعترض على الحكم", "خصمي استأنف الحكم", "كيف ارد على لائحة اعتراض على الحكم",
+    "متجري جاه بلاغ تجاري وش اسوي", "الزبون بلغ عن متجري بلاغ تجاري", "سددت وما الغى التنفيذ", "كيف اثبت سداد القرض", "جاني طلب صلح من تراضي من خصمي", "كيف اتأكد ان الوكالة سارية",
+    "ابي تسوية ودية مع البنك", "ابي اعترض على حكم ديوان المظالم", "ابي انقل عفشي من بيت لبيت", "ابي اطالب شركة قدمت على افلاس"])
+def test_a_named_service_never_shows_steps_before_asking(client, laws, text):
+    assert client.post("/api/services/ask", json={"text": text}).json()["result"] is None
+
+
+def test_the_other_side_of_a_named_service_never_gets_its_steps(laws):
+    for code in route.CONFIRM:
+        for answer in {o["code"] for o in route.options("confirm_" + code)} - {"yes"}:
+            r = route.decide({"confirm_" + code: answer}, code)
+            assert (r["service"] or {}).get("code") != code and r["gaps"], (code, answer)
+    assert route.decide({"confirm_claim_notice": "against"}, "claim_notice")["service"]["code"] == "settlement"
+
+
+def test_denying_the_debt_is_not_called_an_enforcement_dispute(laws):
+    r = route.decide({"side": "against", "received": "enforcement", "need": "debt"})
+    assert r["service"] is None and "أصل" in r["title"] and "منازعة تنفيذ" not in r["title"]
+
+
+def test_defendant_is_warned_when_the_case_is_not_in_the_courts_of_justice(laws):
+    for step in ("before", "after"):
+        assert "التسوية الودية" in said(route.decide({"role": "reply", "session": step}, "lawsuit"))
+
+
+def test_a_named_service_answer_is_saved_with_the_case(client, laws):
+    a, _ = make_user(client, plan="pro")
+    url = f"/api/cases/{new_case(client, a, 'أبغى أسوي وكالة لأخوي يراجع عني المحكمة في قضيتي')}/procedure"
+    assert client.get(url, headers=a).json()["topic"] == "agency"
+    assert client.put(url, json={"answers": {"confirm_agency": "yes"}, "topic": "agency"}, headers=a).json()["result"]["service"]["code"] == "agency"
+    assert client.get(url, headers=a).json()["result"]["service"]["code"] == "agency"
+    assert client.put(url, json={"answers": {}, "topic": "مخترع"}, headers=a).status_code == 422
+
+
+def test_topic_migration_keeps_saved_answers_both_ways(client):
+    a, _ = make_user(client, plan="pro")
+    ids = [new_case(client, a, "سلفت شخصاً 50 ألف ريال ولم يرجعها منذ سنة"), new_case(client, a, "أبغى أسوي وكالة لأخوي يراجع عني المحكمة")]
+    for i, (answers, topic) in zip(ids, (({"side": "mine"}, "money_claim"), ({"confirm_agency": "yes"}, "agency"))):
+        assert client.put(f"/api/cases/{i}/procedure", json={"answers": answers, "topic": topic}, headers=a).status_code == 200
+    db.rollback("015_named_service_topics.sql")
+    assert [tuple(r) for r in db.q("SELECT case_id, answers_json, topic FROM case_procedures WHERE case_id IN (?,?)", ids)] == [(ids[0], '{"side": "mine"}', "money_claim")]
+    db.migrate()
+    assert client.get(f"/api/cases/{ids[0]}/procedure", headers=a).json()["question"]["key"] == "instrument"
 
 
 @pytest.mark.parametrize("text", ["كيف أفسخ وكالة", "ابي الغي الوكالة", "نقل ملكية سيارة", "وكالة سيارات تويوتا", "كيف أعترض على حكم تحكيم", "كيف اعترض على مخالفة"])
@@ -694,8 +744,8 @@ def test_a_new_lawsuit_warns_about_cases_that_do_not_start_there(laws):
 
 
 def test_ending_an_enforcement_is_for_the_creditor_only(client):
-    r = client.post("/api/services/ask", json={"text": "ابي الغي طلب التنفيذ"}).json()
-    assert "لطالب التنفيذ" in " ".join(r["result"]["gaps"])
+    r = client.post("/api/services/ask", json={"text": "ابي الغي طلب التنفيذ", "topic": "end_enforcement", "answers": {"confirm_end_enforcement": "against"}}).json()
+    assert r["result"]["service"] is None and "payment_proof" in {x["code"] for x in r["result"]["also"]}
 
 
 def test_following_an_existing_lawsuit_is_not_a_new_one(client, laws):
