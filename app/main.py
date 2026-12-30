@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__, analysis, db, files, seed
 from .config import settings
 from .routers import admin, auth, cases, pilot, public
+from .security import audit
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 log = logging.getLogger("sla")
@@ -118,6 +119,10 @@ async def security_headers(request: Request, call_next):
 async def unhandled(request: Request, exc: Exception):
     # لا نسجل محتوى الطلب (قد يحتوي بيانات قضية حساسة)
     log.exception("خطأ غير متوقع في %s", request.url.path)
+    try:  # قالب المسار ونوع الخطأ فقط: المسار نفسه قد يحمل رمز مشاركة، ونص الخطأ قد يحمل محتوى
+        audit(None, "server.error", getattr(request.scope.get("route"), "path", "غير معروف"), type(exc).__name__)
+    except Exception:  # noqa: BLE001
+        log.error("تعذر تسجيل الخطأ في سجل التنبيهات")
     return JSONResponse(status_code=500, content={"detail": "حدث خطأ غير متوقع. حاول مرة أخرى، وإن تكرر تواصل مع الدعم."})
 
 

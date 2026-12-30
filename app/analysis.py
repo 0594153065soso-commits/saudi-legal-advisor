@@ -51,13 +51,29 @@ def read_question(text: str) -> tuple[str, list[plain_speech.Topic], dict[int, f
     return meant.text, topics, meant.closeness
 
 
+# دين بين أفراد: التحويل البنكي وسيلة دفع لا طرف في النزاع، وصفة الطرفين لا تجعل السلفة معاملة تجارية
+PERSONAL_DEBT_RX = re.compile(r"(?<!\w)[وف]?(?:سلف|تسلف|استلف|اقرض|داين|استدان|دينت)\w*")
+LENDER_RX = re.compile(r"(?<!\w)[وفبلك]?(?:ال)?(?:بنك|بنوك|مصرف|تمويل|ممول|بطاقه|ايتمان\w*|فيزا|قسط|اقساط)(?!\w)")
+TRADE_RX = re.compile(r"(?<!\w)[وفبلك]?(?:ال)?(?:تاجر|تجار\w*|شركه|شركات|موسسه|مورد|توريد|فاتوره|فواتير|شريك|شيك\w*|كمبياله|سند\w*)(?!\w)")
+
+
+def _personal_debt_excludes(norm: str) -> set[str]:
+    """المجالات التي لا يدل عليها دين بين أفراد ما لم يُذكر ممول أو تاجر أو ورقة تجارية."""
+    if not PERSONAL_DEBT_RX.search(norm):
+        return set()
+    return ({"banking"} if not LENDER_RX.search(norm) else set()) | ({"commerce"} if not TRADE_RX.search(norm) else set())
+
+
 def classify(text: str) -> list[dict]:
     text, topics, _ = read_question(text)
     toks = set(arabic.tokens(text, expand=True))
     norm = arabic.normalize(text)
     law_domains = library.domains_of([law for t in topics for law in t.laws if t.pattern is None][:3])
+    excluded = _personal_debt_excludes(norm)
     out = []
     for d in q("SELECT code, name_ar, keywords, parent_id FROM domains WHERE parent_id IS NULL"):
+        if d["code"] in excluded:
+            continue
         kws = [k.strip() for k in d["keywords"].split(",") if k.strip()]
         score = 0
         for k in kws:

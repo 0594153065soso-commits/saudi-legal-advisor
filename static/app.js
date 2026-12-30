@@ -1006,11 +1006,12 @@ const ADMIN = {
         h("button", { class: "btn ghost", onclick: del(r.id) }, "حذف"))) : h("div", { class: "card empty" }, "لا تقييمات بعد."));
   },
   async stats() {
-    const [s, ready] = await Promise.all([api("/admin/stats"), can("audit.read") ? api("/admin/readiness") : null]);
+    const [s, ready, ops] = await Promise.all([api("/admin/stats"), can("audit.read") ? api("/admin/readiness") : null, can("audit.read") ? api("/admin/alerts") : null]);
     const blockers = ready ? ready.launch_blockers : [];
     const labels = { documents: "الوثائق", approved_documents: "وثائق معتمدة", demo_documents: "وثائق تجريبية", pending_versions: "إصدارات قيد المراجعة", articles_indexed: "مواد مفهرسة",
       judgments: "الأحكام", sources: "المصادر المسجلة", sources_active: "مصادر نشطة", users: "المستخدمون", analyses: "التحليلات", unsupported_answers: "إجابات بلا سند كافٍ", open_citation_reports: "بلاغات استشهاد مفتوحة" };
-    return h("div", {}, blockers.length ? h("div", { class: "notice warn" }, h("strong", {}, "قبل فتح المنصة للجمهور:"), h("ul", {}, blockers.map((b) => h("li", {}, b.message)))) : null,
+    return h("div", {}, ops && ops.alerts.length ? h("div", { class: "notice warn", role: "status" }, h("strong", {}, "تنبيهات التشغيل:"), h("ul", {}, ops.alerts.map((a) => h("li", {}, a.message)))) : null,
+      blockers.length ? h("div", { class: "notice warn" }, h("strong", {}, "قبل فتح المنصة للجمهور:"), h("ul", {}, blockers.map((b) => h("li", {}, b.message)))) : null,
       h("div", { class: "grid" }, Object.entries(labels).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, s[k])))));
   },
   async library() {

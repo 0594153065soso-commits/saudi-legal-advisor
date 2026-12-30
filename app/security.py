@@ -178,6 +178,9 @@ def record_login_failure(email: str) -> None:
         c.execute("DELETE FROM login_failures WHERE last_at < ?", (now - LOGIN_LOCK_SECONDS,))
         c.execute("INSERT INTO login_failures(email_hash, failures, last_at) VALUES (?,1,?) "
                   "ON CONFLICT(email_hash) DO UPDATE SET failures=failures+1, last_at=excluded.last_at", (_email_key(email), now))
+        locked = c.execute("SELECT failures FROM login_failures WHERE email_hash=?", (_email_key(email),)).fetchone()[0] == MAX_LOGIN_FAILURES
+    if locked:
+        audit(None, "auth.locked", f"login:{_email_key(email)[:12]}")  # بصمة لا بريد
 
 
 def clear_login_failures(email: str) -> None:

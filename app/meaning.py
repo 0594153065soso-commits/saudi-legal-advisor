@@ -35,7 +35,7 @@ def vectors_path() -> Path:
 
 
 def key(title: str, text: str) -> str:
-    return hashlib.sha1(_passage(title, text).encode()).hexdigest()
+    return hashlib.sha1(_passage(title, text).encode(), usedforsecurity=False).hexdigest()
 
 
 def _passage(title: str, text: str) -> str:

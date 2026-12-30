@@ -41,6 +41,13 @@ def main() -> None:
     finally:
         copy.unlink(missing_ok=True)
         part.unlink(missing_ok=True)
+    try:  # يعرف منه المدير عمر آخر نسخة. النسخة صحيحة وإن تعذر التسجيل
+        live = sqlite3.connect(db, timeout=10)
+        with live:
+            live.execute("INSERT INTO audit_log(action, target, details) VALUES ('backup.done', 'database', ?)", (final.name,))
+        live.close()
+    except sqlite3.DatabaseError as exc:
+        print(f"تنبيه: لم يُسجل موعد النسخة في لوحة الإدارة: {exc}", file=sys.stderr)
     print(f"{size} عنصراً، {final.stat().st_size // 1024} ك.ب")
     print(final)  # آخر سطر هو المسار وحده
 
