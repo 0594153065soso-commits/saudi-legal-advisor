@@ -27,6 +27,8 @@ def load_env_file(path: Path) -> None:
 
 load_env_file(Path(os.environ.get("ENV_FILE", BASE_DIR / ".env")))
 
+TERMS_VERSION = "2026-12-30"  # يُسجل مع كل حساب جديد. غيّره عند تغيير نص الشروط أو الخصوصية في static/app.js
+
 
 def _env(name: str, default: str | None = None) -> str | None:
     return os.environ.get(name, default)
@@ -64,9 +66,16 @@ class Settings:
     meaning_model_dir: str = field(default_factory=lambda: _env("MEANING_MODEL_DIR", str(BASE_DIR / "data" / "models" / "multilingual-e5-base")))
     # جهاز صاحبه وحده: بلا حدود باقات. لا يعمل في الإنتاج
     personal_use: bool = field(default_factory=lambda: _env("PERSONAL_USE", "false").lower() == "true")
-    # صفحة توثيق API تحمّل ملفاتها من شبكة خارجية، فتُغلق في الاستخدام الشخصي
-    api_docs: bool = field(default_factory=lambda: _env("API_DOCS", "false" if _env("PERSONAL_USE", "false").lower() == "true" else "true").lower() == "true")
-    warm_up: bool = field(default_factory=lambda: _env("WARM_UP", "false").lower() == "true")
+    # صفحة توثيق API تحمّل ملفاتها من شبكة خارجية، فتُغلق في الاستخدام الشخصي وفي الإنتاج
+    api_docs: bool = field(default_factory=lambda: _env("API_DOCS", "false" if _env("PERSONAL_USE", "false").lower() == "true" or _env("APP_ENV") == "production" else "true").lower() == "true")
+    warm_up: bool = field(default_factory=lambda: _env("WARM_UP", "true" if _env("APP_ENV") == "production" else "false").lower() == "true")
+    # تظهر في الشروط والخصوصية والتذييل: من يشغّل المنصة وكيف يُراسل. فارغة = يظهر أنها غير محددة ويمنعها فحص الجاهزية
+    operator_name: str = field(default_factory=lambda: (_env("OPERATOR_NAME") or "").strip())
+    support_email: str = field(default_factory=lambda: (_env("SUPPORT_EMAIL") or "").strip())
+    # التجربة المحدودة: التسجيل برمز دعوة وحتى عدد محدد، ويظهر للمستخدم تقييم النتائج. بلا رمز مضبوط يبقى التسجيل مغلقاً
+    pilot_mode: bool = field(default_factory=lambda: _env("PILOT_MODE", "false").lower() == "true")
+    pilot_invite_code: str = field(default_factory=lambda: (_env("PILOT_INVITE_CODE") or "").strip())
+    pilot_max_users: int = field(default_factory=lambda: int(_env("PILOT_MAX_USERS", "20")))
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):

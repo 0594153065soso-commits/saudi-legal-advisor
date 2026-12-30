@@ -1,5 +1,5 @@
 -- 013_services_guide.sql — دليل الخدمات والإجراءات: الخدمات وخطواتها ومصادرها وتواريخ التحقق منها.
--- منفصل عن المكتبة القانونية: لا يغيّر نصاً نظامياً ولا حالة نفاذ. (011 و012 محجوزان لفرع 0.13.0)
+-- منفصل عن المكتبة القانونية: لا يغيّر نصاً نظامياً ولا حالة نفاذ.
 CREATE TABLE IF NOT EXISTS services (
     code TEXT PRIMARY KEY,
     title TEXT NOT NULL,
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS service_checks (
     checked_on TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('verified','changed','unreachable')),
     note TEXT,
-    actor_id INTEGER,                   -- فارغ: التحقق عند جمع المحتوى
+    actor_id INTEGER REFERENCES users(id), -- فارغ: التحقق عند جمع المحتوى، أو حساب موظف حُذف
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS case_procedures (

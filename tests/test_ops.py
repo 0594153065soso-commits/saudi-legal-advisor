@@ -65,6 +65,9 @@ def test_migrations_apply_rollback_and_reapply(tmp_path):
     with pytest.raises(ValueError):
         db.rollback("003_party_roles.sql", conn)  # ليس الأخير
     db.rollback("013_services_guide.sql", conn)
+    db.rollback("012_pilot_feedback.sql", conn)
+    db.rollback("011_accounts_sharing.sql", conn)
+    assert "token_version" not in cols("users") and "share_version" not in cols("analyses")
     db.rollback("010_adopted_articles.sql", conn)
     db.rollback("009_amended_articles.sql", conn)
     db.rollback("008_publisher_name.sql", conn)
@@ -81,7 +84,7 @@ def test_migrations_apply_rollback_and_reapply(tmp_path):
     assert "user_role" not in cols("cases")
     with pytest.raises(ValueError):
         db.rollback("002_review_fixes.sql", conn)  # لا ملف تراجع: الاستعادة من نسخة
-    assert db.migrate(conn) == ["003_party_roles.sql", "004_library_governance.sql", "005_legal_collection.sql", "006_release_hardening.sql", "007_auto_approval.sql", "008_publisher_name.sql", "009_amended_articles.sql", "010_adopted_articles.sql", "013_services_guide.sql"]
+    assert db.migrate(conn) == ["003_party_roles.sql", "004_library_governance.sql", "005_legal_collection.sql", "006_release_hardening.sql", "007_auto_approval.sql", "008_publisher_name.sql", "009_amended_articles.sql", "010_adopted_articles.sql", "011_accounts_sharing.sql", "012_pilot_feedback.sql", "013_services_guide.sql"]
     assert "mfa_enabled" in cols("users") and "doc_class" in cols("documents")
 
 
@@ -92,3 +95,17 @@ def test_direct_dependencies_are_pinned():
             assert "==" in line, f"اعتمادية غير مثبتة: {line}"
     lock = (ROOT / "requirements.lock").read_text(encoding="utf-8")
     assert "fastapi==" in lock and "starlette==" in lock
+
+
+@pytest.mark.parametrize("flag", ["--help", "-h", "help"])
+def test_collect_help_exits_cleanly_and_touches_no_database(flag, tmp_path):
+    import os
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "collect.py"), flag], capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "DATABASE_PATH": str(tmp_path / "x.db"), "STORAGE_DIR": str(tmp_path / "f"), "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0 and "import-bundle" in r.stdout
+    assert not (tmp_path / "x.db").exists()
+
+
+def test_home_page_answers_head_for_uptime_monitors(client):
+    r = client.head("/")
+    assert r.status_code == 200 and not r.content

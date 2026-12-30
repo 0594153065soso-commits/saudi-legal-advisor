@@ -9,7 +9,7 @@ for (const m of ["append", "prepend", "replaceChildren"]) {
   Element.prototype[m] = function (...kids) { return orig.apply(this, kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false)); };
 }
 const $app = document.getElementById("app");
-const state = { token: localStorage.getItem("sla_token"), me: null, meta: null, domains: [] };
+const state = { token: localStorage.getItem("sla_token"), me: null, meta: null, domains: [], page: 0 };
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -46,10 +46,16 @@ async function api(path, opts = {}) {
   if (state.token) headers.Authorization = "Bearer " + state.token;
   let body = opts.body;
   if (body && !(body instanceof FormData)) { headers["Content-Type"] = "application/json"; body = JSON.stringify(body); }
-  const r = await fetch("/api" + path, { method: opts.method || (body ? "POST" : "GET"), headers, body });
+  const method = opts.method || (body ? "POST" : "GET"), page = state.page;
+  // انتقل المستخدم قبل وصول الرد: لا يُكمل طلب القراءة، وإلا رسمت الصفحة السابقة نفسها فوق الجديدة
+  const left = () => method === "GET" && !opts.anyPage && page !== state.page;
+  let r;
+  try { r = await fetch("/api" + path, { method, headers, body }); }
+  catch { if (left()) return new Promise(() => {}); throw new Error("تعذر الوصول إلى الخادم. تحقق من اتصالك وحاول مرة أخرى."); }
   let data = null;
   try { data = await r.json(); } catch { /* ignore */ }
-  if (r.status === 401 && state.token) { logout(false); }
+  if (left()) return new Promise(() => {});
+  if (r.status === 401 && state.token && !/^\/me\/(password|delete|mfa)/.test(path)) logout(false); // خطأ كلمة المرور داخل الإعدادات لا ينهي الجلسة
   if (!r.ok) {
     let msg = data && data.detail;
     if (Array.isArray(msg)) msg = "تحقق من الحقول المدخلة: " + msg.map((e) => e.loc.slice(-1)[0]).join("، ");
@@ -58,8 +64,12 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// زر فشل طلبه بلا معالجة خاصة: يظهر سببه بدل أن يبدو الزر معطلاً
+window.addEventListener("unhandledrejection", (e) => { e.preventDefault(); toast((e.reason && e.reason.message) || "حدث خطأ غير متوقع. حاول مرة أخرى."); });
+
 function errorBox(e) { return h("div", { class: "notice bad", role: "alert" }, e.message || String(e)); }
 function loading(msg = "جارٍ التحميل…") { return h("p", { class: "muted" }, h("span", { class: "spinner" }), " ", msg); }
+function saveToken(token) { state.token = token; localStorage.setItem("sla_token", token); }
 const fmtDate = (s) => (s ? String(s).slice(0, 10) : "—");
 const can = (perm) => state.me && state.me.permissions.includes(perm);
 const isStaff = () => state.me && ["admin", "reviewer", "content_manager"].includes(state.me.user.role);
@@ -74,6 +84,8 @@ const STATUS_WARNINGS = {
   auto_ocr: "قُرئ آلياً من صورة الملف الرسمي وقد تبقى فيه أخطاء قراءة، فقارنه بالملف — لم نتحقق من تعديلاته ولا من حالته الحالية، ولم يراجعه محامٍ",
   auto_consolidated: "نسخة نشرتها الجهة المختصة في موقعها — لم نتحقق من تعديلات بعد تاريخها ولا من حالتها الحالية، ولم يراجعها محامٍ",
 };
+// في القائمة يكفي وسم قصير مع حالة النفاذ، والتنبيه كاملاً في صفحة الوثيقة ومع كل نص يُستشهد به
+const LIST_NOTES = { auto_gazette: "كما نُشر في أم القرى", auto_ocr: "قُرئ آلياً من صورة وقد تبقى فيه أخطاء" };
 const approvalBadge = (mode) => (STATUS_WARNINGS[mode] ? h("span", { class: "badge warn" }, STATUS_WARNINGS[mode]) : autoBadge(mode));
 // وثيقة لم تُحسم حالة نفاذها: تبقى في المكتبة ولا تُعرض على أنها نافذة
 const statusNotice = (code, isDemo) => (code === "unverified" && !isDemo ? h("p", { class: "notice warn small" }, h("strong", {}, "حالة النفاذ غير محسومة: "), "هذا نص منشور رسمياً لم نتحقق من أنه الساري الآن، فلا تستند إليه على أنه نافذ قبل الرجوع إلى المصدر الرسمي.") : null);
@@ -112,6 +124,8 @@ document.getElementById("menuBtn").addEventListener("click", (e) => {
   const n = document.getElementById("nav"); n.classList.toggle("open"); e.target.setAttribute("aria-expanded", n.classList.contains("open"));
 });
 
+document.querySelector(".skip").addEventListener("click", (e) => { e.preventDefault(); $app.focus(); }); // الروابط هنا مسارات، فلا يُترك «#app» للموجّه
+
 function requireLogin() {
   if (!state.me) { sessionStorage.setItem("sla_next", location.hash); location.hash = "#/login"; return false; }
   return true;
@@ -133,13 +147,13 @@ function pageHome() {
       h("div", { class: "row" }, h("a", { class: "btn big", href: "#/new" }, "اشرح مشكلتك"), h("a", { class: "btn secondary", href: "#/services" }, "كيف أقدّم الطلب؟"), h("a", { class: "btn secondary", href: "#/library" }, "تصفح المكتبة")),
     ),
     h("div", { class: "grid" },
-      h("div", { class: "card" }, h("h3", {}, "كيف تعمل المنصة؟"),
+      h("div", { class: "card" }, h("h2", { class: "card-title" }, "كيف تعمل المنصة؟"),
         h("ol", { class: "steps" }, h("li", {}, "تكتب وصف المشكلة."), h("li", {}, "نسألك سؤالاً واحداً في كل مرة لسد النواقص، ونوضح سبب كل سؤال."),
           h("li", {}, "نبحث فقط في مكتبة الوثائق المعتمدة داخل المنصة."), h("li", {}, "تحصل على تحليل منظم: الوقائع، النصوص، الخيارات، وما لا نعرفه."))),
-      h("div", { class: "card" }, h("h3", {}, "قاعدتنا الأساسية"),
+      h("div", { class: "card" }, h("h2", { class: "card-title" }, "قاعدتنا الأساسية"),
         h("p", {}, "لا إجابة قانونية بلا سند قابل للتحقق. كل نص نعرضه يمكنك فتحه في وثيقته الأصلية، ونتحقق برمجياً من أن الاقتباس موجود فعلاً في المادة."),
         h("p", { class: "muted small" }, "إذا لم نجد سنداً كافياً نقول ذلك بوضوح بدلاً من التخمين.")),
-      h("div", { class: "card" }, h("h3", {}, "حدود الخدمة"),
+      h("div", { class: "card" }, h("h2", { class: "card-title" }, "حدود الخدمة"),
         h("ul", {}, h("li", {}, "معلومات قانونية عامة، وليست استشارة أو تمثيلاً قانونياً."), h("li", {}, "لا نتنبأ بحكم المحكمة ولا نضمن نتيجة."),
           h("li", {}, "لا نتواصل مع الجهات الحكومية نيابة عنك."), h("li", {}, state.meta.official_documents > 0 ? `المكتبة فيها ${state.meta.official_documents} وثيقة رسمية، وليست كل الأنظمة.` : "التغطية الحالية تبدأ بأربعة مجالات: العقارات، العمل، البنوك والتمويل، التجارة والعقود."))),
     ),
@@ -152,31 +166,64 @@ function pageLogin(isRegister) {
   const pw = h("input", { type: "password", id: "pw", autocomplete: isRegister ? "new-password" : "current-password", required: true });
   const name = h("input", { type: "text", id: "name", autocomplete: "name" });
   const terms = h("input", { type: "checkbox", id: "terms" });
+  const invite = h("input", { type: "text", id: "invite", autocomplete: "off", required: true });
   const mfa = h("input", { type: "text", id: "mfa", autocomplete: "one-time-code", maxlength: "11", dir: "ltr" });
   const mfaWrap = h("div", { hidden: true }, h("label", { for: "mfa" }, "رمز التحقق", h("span", { class: "hint" }, "6 أرقام من تطبيق المصادقة، أو رمز استرداد بصيغة xxxxx-xxxxx")), mfa);
   const form = h("form", { class: "card", style: "max-width:460px", onsubmit: async (e) => {
     e.preventDefault(); err.replaceChildren();
     try {
-      const body = isRegister ? { email: email.value, password: pw.value, display_name: name.value, accept_terms: terms.checked } : { email: email.value, password: pw.value };
+      const body = isRegister ? { email: email.value, password: pw.value, display_name: name.value, accept_terms: terms.checked, invite_code: invite.value } : { email: email.value, password: pw.value };
       if (!isRegister && !mfaWrap.hidden && mfa.value) body.mfa_code = mfa.value.trim();
       const r = await api(isRegister ? "/auth/register" : "/auth/login", { body });
       if (r.mfa_required) { mfaWrap.hidden = false; mfa.focus(); err.replaceChildren(h("div", { class: "notice" }, r.message)); return; }
       if (r.mfa_setup_required) sessionStorage.setItem("sla_next", "#/settings");
-      state.token = r.token; localStorage.setItem("sla_token", r.token); await loadMe();
+      saveToken(r.token); await loadMe();
+      if (mustChange()) { location.hash = "#/password"; return; }
       const next = sessionStorage.getItem("sla_next"); sessionStorage.removeItem("sla_next");
       location.hash = next || "#/dashboard";
     } catch (ex) { err.replaceChildren(errorBox(ex)); }
   } },
     h("h1", {}, isRegister ? "إنشاء حساب" : "تسجيل الدخول"),
     isRegister ? [h("label", { for: "name" }, "الاسم الذي نناديك به"), name] : null,
+    isRegister && state.meta.pilot ? [h("label", { for: "invite" }, "رمز الدعوة", h("span", { class: "hint" }, "التسجيل الآن للمدعوين إلى التجربة المحدودة")), invite] : null,
     h("label", { for: "email" }, "البريد الإلكتروني"), email,
     h("label", { for: "pw" }, "كلمة المرور", isRegister ? h("span", { class: "hint" }, "10 أحرف على الأقل، حروف وأرقام") : null), pw, isRegister ? null : mfaWrap,
-    isRegister ? h("label", { class: "check" }, terms, h("span", {}, "أوافق على الشروط وسياسة الخصوصية، وأفهم أن المنصة تقدم معلومات عامة وليست استشارة قانونية.")) : null,
+    isRegister ? h("label", { class: "check" }, terms, h("span", {}, "أوافق على ", h("a", { href: "#/help/terms", target: "_blank" }, "الشروط"), " و", h("a", { href: "#/help/privacy", target: "_blank" }, "سياسة الخصوصية"), "، وأفهم أن المنصة تقدم معلومات عامة وليست استشارة قانونية.")) : null,
     err, h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn" }, isRegister ? "إنشاء الحساب" : "دخول"),
       isRegister ? h("a", { href: "#/login" }, "لديك حساب؟ سجّل الدخول") : h("a", { href: "#/register" }, "ليس لديك حساب؟ أنشئ حساباً")),
+    isRegister ? null : h("p", { class: "muted small" }, "نسيت كلمة المرور؟ ", supportLink("راسل الدعم"), " من بريدك المسجل، ويعطيك المدير كلمة مؤقتة بعد التحقق منك."),
     h("p", { class: "muted small" }, "لن نطلب منك رقم الهوية أو أرقام الحسابات أو كلمات مرور أي جهة."),
   );
   render(form);
+}
+
+const mustChange = () => state.me && state.me.user.must_change_password;
+function supportLink(label) {
+  const mail = state.meta && state.meta.operator.support_email;
+  return mail ? h("a", { href: `mailto:${mail}` }, label) : h("span", {}, label);
+}
+
+function passwordForm(onDone) {
+  const field = (id, ac) => h("input", { type: "password", id, autocomplete: ac, required: true });
+  const cur = field("pwCur", "current-password"), next = field("pwNew", "new-password"), again = field("pwAgain", "new-password");
+  const out = h("div");
+  return h("form", { onsubmit: async (e) => {
+    e.preventDefault(); out.replaceChildren();
+    if (next.value !== again.value) { out.replaceChildren(errorBox(new Error("كلمتا المرور الجديدتان غير متطابقتين"))); return; }
+    try { const r = await api("/me/password", { body: { current_password: cur.value, new_password: next.value } }); saveToken(r.token); await loadMe(); toast(r.message); onDone(); }
+    catch (ex) { out.replaceChildren(errorBox(ex)); }
+  } },
+    h("label", { for: "pwCur" }, "كلمة المرور الحالية"), cur,
+    h("label", { for: "pwNew" }, "كلمة المرور الجديدة", h("span", { class: "hint" }, "10 أحرف على الأقل، حروف وأرقام")), next,
+    h("label", { for: "pwAgain" }, "أعد كتابة الجديدة"), again, out,
+    h("button", { class: "btn", style: "margin-top:12px" }, "تغيير كلمة المرور"));
+}
+
+function pagePassword() {
+  if (!requireLogin()) return;
+  render(h("div", { class: "card", style: "max-width:460px" }, h("h1", {}, "غيّر كلمة المرور"),
+    mustChange() ? h("div", { class: "notice warn" }, "دخلت بكلمة مرور مؤقتة. اختر كلمة خاصة بك لتتابع.") : null,
+    passwordForm(() => { location.hash = "#/dashboard"; })));
 }
 
 async function pageDashboard() {
@@ -272,7 +319,7 @@ async function pageCase(id) {
         h("p", { class: "why" }, "لماذا نسأل؟ ", nq.why),
         h("div", { class: "row", role: "group", "aria-labelledby": "roleq" }, nq.options.map((o) =>
           h("button", { class: o.code === "unknown" ? "btn ghost" : "btn", onclick: async () => {
-            try { const r = await api(`/cases/${id}/answers`, { body: { key: nq.key, answer: o.code } }); location.reload(); }
+            try { await api(`/cases/${id}/answers`, { body: { key: nq.key, answer: o.code } }); await pageCase(id); }
             catch (ex) { err.replaceChildren(errorBox(ex)); }
           } }, o.label))), err);
       return;
@@ -308,12 +355,13 @@ async function pageCase(id) {
         h("button", { class: "ref", onclick: () => showFile(f.id, out) }, "عرض النص والتنبيهات"), " ",
         h("button", { class: "ref", onclick: async () => { if (confirm("حذف الملف نهائياً؟")) { await api(`/files/${f.id}`, { method: "DELETE" }); pageCase(id); } } }, "حذف")))) : null,
       h("label", { for: "file" }, "إرفاق مستند"), inp,
-      h("label", { class: "check" }, consent, h("span", {}, "أوافق على معالجة نص المستند لدى مزود نموذج لغوي خارجي عند تفعيله (بعد إخفاء البيانات الشخصية). بدون موافقتك يُعالج المستند داخل المنصة فقط.")),
-      h("button", { class: "btn secondary", onclick: async () => {
+      (state.meta.external_ai || {}).enabled && h("label", { class: "check" }, consent, h("span", {}, "أوافق على معالجة نص المستند لدى مزود نموذج لغوي خارجي عند تفعيله (بعد إخفاء البيانات الشخصية). بدون موافقتك يُعالج المستند داخل المنصة فقط.")),
+      h("button", { class: "btn secondary", onclick: async (e) => {
         if (!inp.files[0]) return toast("اختر ملفاً أولاً");
         const fd = new FormData(); fd.append("file", inp.files[0]); fd.append("external_consent", consent.checked ? "true" : "false");
+        e.target.disabled = true;
         try { const r = await api(`/cases/${id}/files`, { body: fd }); toast(r.message); await pageCase(id); }
-        catch (ex) { out.replaceChildren(errorBox(ex)); }
+        catch (ex) { out.replaceChildren(errorBox(ex)); e.target.disabled = false; }
       } }, "رفع المستند"), out);
   }
 
@@ -395,7 +443,9 @@ function citeRef(ct) {
 
 const EXPL_STATUS_AR = { relevance: "ملاحظة صلة", pending_review: "بانتظار مراجعة مختص", human_reviewed: "راجعه مختص", human_rejected: "رفضه المراجع", rejected_auto: "لم يجتز الفحص الآلي" };
 
-function analysisView(res, opts = {}) {
+function analysisView(full, opts = {}) {
+  // التقرير المشترك لا يحمل ما يخص وقائع صاحبه، فتغيب عنه أقسام كاملة
+  const res = { strengths: [], weaknesses: [], judgments: [], legal_texts: [], options: [], ...full };
   const S = (letter, title, ...body) => h("section", { class: "section card" }, h("h2", {}, h("span", { class: "letter" }, letter + "."), title), ...body);
   const list = (items, empty = "لا يوجد") => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x))) : h("p", { class: "muted" }, empty));
   const claimList = (items, empty) => (items && items.length ? h("ul", {}, items.map((x) => h("li", {}, x.text, " ", (x.citations || []).map(citeRef),
@@ -404,7 +454,7 @@ function analysisView(res, opts = {}) {
     const none = "لم نجد نصاً يذكر هذا الطرف صراحة.";
     const parts = [];
     if (p.role_notice) parts.push(h("div", { class: "notice warn" }, p.role_notice));
-    else parts.push(h("p", { class: "small" }, "صفتك: ", h("strong", {}, p.user_label), " · الطرف المقابل: ", h("strong", {}, p.other_label)));
+    else if (p.user_label) parts.push(h("p", { class: "small" }, "صفتك: ", h("strong", {}, p.user_label), " · الطرف المقابل: ", h("strong", {}, p.other_label)));
     for (const g of p.groups || []) {
       const who = g.is_user === true ? ` (أنت)` : g.is_user === false && g.label === p.other_label ? " (الطرف الآخر)" : "";
       parts.push(h("h3", {}, "حقوق ", g.label, who), claimList(g.rights, none), h("h3", {}, "التزامات ", g.label, who), claimList(g.obligations, none));
@@ -417,6 +467,7 @@ function analysisView(res, opts = {}) {
   };
   const out = [];
   if (res.demo_data_used) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), "هذا التحليل استند إلى «بيانات تجريبية» مصاغة لاختبار المنصة، وليست نصوصاً نظامية رسمية. لا تعتمد عليها في أي قرار."));
+  if (res.newer_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.newer_notice));
   if (res.unverified_status_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.unverified_status_notice));
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
   if (res.external_ai_notice) out.push(h("div", { class: "notice" }, res.external_ai_notice));
@@ -427,8 +478,8 @@ function analysisView(res, opts = {}) {
   if (res.injection_notice) out.push(h("div", { class: "notice warn" }, res.injection_notice));
   if (res.status === "insufficient_sources") {
     out.push(h("div", { class: "notice warn" }, h("strong", {}, res.summary)),
-      S("ي", "الخطوات العملية التالية", list(res.next_steps)),
-      S("ك", "ما الذي لا نعرفه؟", list(res.unknowns, "—")));
+      opts.shared ? null : S("ي", "الخطوات العملية التالية", list(res.next_steps)),
+      opts.shared ? null : S("ك", "ما الذي لا نعرفه؟", list(res.unknowns, "—")));
   } else {
     const f = res.facts || {};
     out.push(
@@ -440,8 +491,8 @@ function analysisView(res, opts = {}) {
         f.conflicts && f.conflicts.length ? [h("h3", {}, "تعارضات"), list(f.conflicts.map((x) => x.text))] : null) : null,
       S("ج", "التكييف القانوني المحتمل", h("p", {}, (res.classification.domains || []).map((d) => d.name_ar).join("، ") || "غير محدد"), h("p", { class: "muted small" }, res.classification.note)),
       S("د", "موقف الأطراف", partiesView(res.parties)),
-      S("هـ", "تقييم الموقف", h("p", { class: "question" }, res.assessment.text), h("p", { class: "muted small" }, "وصف تفسيري لا يمثل نسبة نجاح ولا توقعاً لحكم المحكمة.")),
-      S("و", "نقاط القوة والضعف",
+      opts.shared ? null : S("هـ", "تقييم الموقف", h("p", { class: "question" }, res.assessment.text), h("p", { class: "muted small" }, "وصف تفسيري لا يمثل نسبة نجاح ولا توقعاً لحكم المحكمة.")),
+      opts.shared ? null : S("و", "نقاط القوة والضعف",
         h("h3", {}, "نقاط القوة"), res.strengths.length ? h("ul", {}, res.strengths.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد"),
         h("h3", {}, "نقاط الضعف والمخاطر"), res.weaknesses.length ? h("ul", {}, res.weaknesses.map((x) => h("li", {}, x.text, " ", h("span", { class: "badge" }, x.basis), " ", x.citations.map(citeRef)))) : h("p", { class: "muted" }, "لا يوجد")),
       S("ز", "النصوص النظامية", res.legal_texts.map((lt) => h("div", { class: "cite" },
@@ -449,14 +500,14 @@ function analysisView(res, opts = {}) {
           h("span", { class: "muted small" }, "الجهة: ", lt.issuer, " · الإصدار ", lt.version_no)),
         statusNotice(lt.legal_status, lt.is_demo),
         h("p", { class: "small" }, h("strong", {}, "النص يقول:")),
-        h("blockquote", {}, "«", lt.quote, "»"),
+        h("blockquote", {}, "«", lt.quote, "»"), newerBox(lt.newer),
         h("p", { class: "explain" }, h("strong", {}, "تفسير المنصة: "), lt.explanation, " ", h("em", {}, "(", lt.explanation_note, ")"),
           lt.explanation_status ? [" ", h("span", { class: lt.explanation_status === "human_reviewed" ? "badge ok" : "badge" }, EXPL_STATUS_AR[lt.explanation_status] || "")] : null),
         h("p", { class: "small muted" }, "آخر تحقق من المصدر الرسمي: ", lt.last_verified_at ? fmtDate(lt.last_verified_at) : "لم يُتحقق بعد", " · آخر مراجعة داخلية: ", fmtDate(lt.last_internal_review_at)),
         h("div", { class: "row small" }, h("a", { href: `#/doc/${lt.document_id}?article=${lt.article_id}&version=${lt.version_id}` }, "افتح المادة في الوثيقة"),
           lt.official_url ? h("a", { href: lt.official_url, target: "_blank", rel: "noopener noreferrer" }, "المصدر الرسمي") : h("span", { class: "muted" }, "لا يوجد رابط رسمي مسجل"),
           opts.analysisId ? h("button", { class: "ref no-print", onclick: () => reportCitation(opts.analysisId, lt.article_id) }, "الإبلاغ عن خطأ في الاستشهاد") : null)))),
-      S("ح", "الأحكام المنشورة ذات الصلة", res.judgments.length ? res.judgments.map((j) => h("div", { class: "cite" },
+      opts.shared ? null : S("ح", "الأحكام المنشورة ذات الصلة", res.judgments.length ? res.judgments.map((j) => h("div", { class: "cite" },
         h("div", { class: "row" }, h("strong", {}, j.dispute_type), demoBadge(j.is_demo), h("span", { class: "muted small" }, j.court, " · ", fmtDate(j.date), " · الاتجاه: ", j.outcome_direction)),
         j.principle ? h("p", {}, "المبدأ: ", j.principle) : null,
         h("p", { class: "small" }, "أوجه التشابه (مصطلحات مشتركة): ", j.similarities.join("، ") || "—"),
@@ -468,14 +519,14 @@ function analysisView(res, opts = {}) {
       S("ط", "الخيارات والحلول", h("p", { class: "muted small" }, "مرتبة دون ضمان نتيجة."), h("ol", {}, res.options.map((o) => h("li", {}, h("strong", {}, o.title), ": ", o.desc,
         o.authorities && o.authorities.length ? h("div", { class: "small" }, "جهات ذات صلة: ", o.authorities.map((a) => [h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, a.name_ar), " "])) : null,
         h("div", { class: "small muted" }, o.note))))),
-      S("ي", "الخطوات العملية التالية", list(res.next_steps)),
-      S("ك", "ما الذي لا نعرفه؟", h("p", { class: "muted small" }, "هذه النقاط قد تغير التقييم إذا اتضحت."),
+      opts.shared ? null : S("ي", "الخطوات العملية التالية", list(res.next_steps)),
+      opts.shared ? null : S("ك", "ما الذي لا نعرفه؟", h("p", { class: "muted small" }, "هذه النقاط قد تغير التقييم إذا اتضحت."),
         res.unknowns_detail ? (res.unknowns_detail.length ? h("ul", {}, res.unknowns_detail.map((u) => h("li", {}, u.text, u.impact ? h("div", { class: "small muted" }, "أثرها: ", u.impact) : null))) : h("p", { class: "muted" }, "—")) : list(res.unknowns, "—")),
     );
   }
   if (res.auto_approval_notice) out.push(h("div", { class: "notice" }, res.auto_approval_notice));
   out.push(S("ل", "تنبيه", h("p", {}, res.disclaimer)));
-  out.push(h("p", { class: "muted small" }, "النموذج المستخدم: ", res.model, res.rejected_citations && res.rejected_citations.length ? ` · استُبعد ${res.rejected_citations.length} استشهاد لم يجتز التحقق` : ""));
+  if (res.model) out.push(h("p", { class: "muted small" }, "النموذج المستخدم: ", res.model, res.rejected_citations && res.rejected_citations.length ? ` · استُبعد ${res.rejected_citations.length} استشهاد لم يجتز التحقق` : ""));
   return out;
 }
 
@@ -509,8 +560,12 @@ async function pageAnalysis(id) {
           const r = await api(`/analyses/${id}/share`, { method: "POST" });
           const url = `${location.origin}/#/shared/${r.token}`;
           try { await navigator.clipboard.writeText(url); toast("نُسخ رابط للقراءة فقط صالح 7 أيام (لا يتضمن وقائعك التفصيلية)."); } catch { prompt("انسخ الرابط:", url); }
-        } }, "مشاركة آمنة")),
-      ...analysisView(a.result, { analysisId: a.id }), notes,
+        } }, "مشاركة آمنة"),
+        h("button", { class: "btn ghost", onclick: async () => {
+          if (!confirm("ستتوقف كل روابط المشاركة السابقة لهذا التقرير. متابعة؟")) return;
+          toast((await api(`/analyses/${id}/share`, { method: "DELETE" })).message);
+        } }, "إلغاء روابط المشاركة")),
+      ...analysisView(a.result, { analysisId: a.id }), feedbackBox("analysis", a.description, (a.result.legal_texts || []).map((t) => t.article_id)), notes,
     );
   } catch (e) { render(errorBox(e)); }
 }
@@ -519,7 +574,7 @@ async function pageShared(token) {
   render(loading());
   try {
     const a = await api(`/shared/${token}`);
-    render(h("div", { class: "notice" }, "تقرير مشترك للقراءة فقط."), h("h1", {}, a.title), ...analysisView(a.result));
+    render(h("div", { class: "notice" }, "تقرير مشترك للقراءة فقط. لا يتضمن وقائع صاحبه ولا تقييم موقفه."), h("h1", {}, a.title), ...analysisView(a.result, { shared: true }));
   } catch (e) { render(errorBox(e)); }
 }
 
@@ -545,20 +600,28 @@ function filters(onChange, withStatus = true) {
 async function pageLibrary() {
   const listBox = h("div", {}, loading());
   const f = filters(load, false);
+  const plain = (s) => s.replace(/[\u064B-\u0652\u0640]/g, "").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي");
+  const find = h("input", { type: "search", "aria-label": "ابحث باسم النظام", placeholder: "ابحث باسم النظام، مثل: نظام العمل", oninput: () => show() });
+  let all = [];
   async function load() {
     const p = f.get(); const qs = new URLSearchParams(Object.entries(p).filter(([, v]) => v));
     try {
-      const docs = await api("/library/documents?" + qs);
-      listBox.replaceChildren(docs.length ? h("div", { class: "table-wrap card" }, h("table", {}, h("thead", {}, h("tr", {}, ["العنوان", "النوع", "الجهة", "الحالة", "آخر تحقق"].map((x) => h("th", {}, x)))),
-        h("tbody", {}, docs.map((d) => h("tr", {}, h("td", {}, h("a", { href: `#/doc/${d.id}` }, d.title), " ", demoBadge(d.is_demo), approvalBadge(d.approval_mode)), h("td", {}, d.doc_type_ar), h("td", {}, d.issuer),
-          h("td", {}, statusBadge(d.legal_status, d.legal_status_ar)), h("td", {}, fmtDate(d.last_verified_at)))))))
-        : h("div", { class: "card empty" }, "لا توجد وثائق معتمدة في هذا التصنيف بعد."));
+      all = await api("/library/documents?" + qs);
+      show();
     } catch (e) { listBox.replaceChildren(errorBox(e)); }
   }
+  function show() {
+    const words = plain(find.value).split(/\s+/).filter(Boolean);
+    const docs = all.filter((d) => { const title = plain(d.title); return words.every((w) => title.includes(w)); });
+    listBox.replaceChildren(h("p", { class: "muted small", role: "status" }, `عدد الوثائق: ${docs.length}`), docs.length ? h("div", { class: "table-wrap card" }, h("table", { class: "stack" }, h("thead", {}, h("tr", {}, ["العنوان", "النوع", "الجهة", "الحالة", "آخر تحقق"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, docs.map((d) => h("tr", {}, h("td", {}, h("a", { href: `#/doc/${d.id}` }, d.title), " ", demoBadge(d.is_demo), LIST_NOTES[d.approval_mode] ? h("span", { class: "badge warn", title: STATUS_WARNINGS[d.approval_mode] }, LIST_NOTES[d.approval_mode]) : null), h("td", {}, d.doc_type_ar), h("td", {}, d.issuer),
+          h("td", {}, statusBadge(d.legal_status, d.legal_status_ar)), h("td", {}, fmtDate(d.last_verified_at)))))))
+        : h("div", { class: "card empty" }, words.length ? "لا وثيقة بهذا الاسم في المكتبة. جرّب كلمة واحدة من الاسم، أو ابحث داخل النصوص من «بحث متقدم»." : "لا توجد وثائق معتمدة في هذا التصنيف بعد."));
+  }
   render(h("h1", {}, "مكتبة الأنظمة والوثائق"),
-    h("p", { class: "muted" }, "تعرض المكتبة الوثائق المعتمدة فقط. الوثائق الجديدة تبقى «قيد المراجعة» حتى يعتمدها مراجع مختص."),
+    h("p", { class: "muted" }, "نصوص مأخوذة من مواقع الجهات الرسمية، ومع كل وثيقة رابط مصدرها. ما لم نتحقق من حالة نفاذه أو من تعديلاته يظهر عليه تنبيه."),
     state.meta.official_documents === 0 ? h("div", { class: "notice warn" }, "لم تُستورد بعد نصوص رسمية إلى المكتبة. الوثائق الظاهرة حالياً «بيانات تجريبية» لاختبار المنصة فقط.") : null,
-    f.el, listBox, h("p", {}, h("a", { href: "#/help/sources" }, "سجل المصادر الرسمية وحالة ربط كل مصدر")));
+    h("div", { style: "margin-bottom:10px" }, find), f.el, listBox, h("p", {}, h("a", { href: "#/help/sources" }, "سجل المصادر الرسمية وحالة ربط كل مصدر")));
   load();
 }
 
@@ -580,6 +643,48 @@ function adoptedBox(m, current) {
     m.old_text === current ? null : h("details", {}, h("summary", {}, "النص السابق، للاطلاع وليس النص النافذ"), h("p", {}, m.old_text)));
 }
 
+// تعديل رسمي صدر ولم يدخل نص المكتبة: تنبيه بجانب المادة، والنص الجديد عند الطلب
+function newerBox(n) {
+  if (!n) return null;
+  const old = n.started && !["added", "grace"].includes(n.change);
+  return h("div", { class: "notice warn" }, h("strong", {}, n.what, ": "), `${n.instrument}، نُشر في ${fmtDate(n.published)}. `,
+    n.started === null ? `يبدأ العمل به قرابة ${fmtDate(n.effective_on)} بحساب المدة التي يذكرها، ولم نتحقق من التاريخ في مصدر رسمي. تأكد منه قبل أن تبني على المعروض هنا. ` : n.started ? "" : `يبدأ العمل به قرابة ${fmtDate(n.effective_on)}، والمعروض هنا هو المعمول به حتى ذلك الموعد. `, old ? "المعروض هنا هو النص السابق. " : "",
+    h("a", { href: n.source, target: "_blank", rel: "noopener noreferrer" }, "الصفحة الرسمية"),
+    n.new_text ? h("details", {}, h("summary", {}, n.change === "replaced" || n.change === "removed" ? "نص الإلغاء كما نُشر" : "نص التعديل كما نُشر"), h("p", { class: "pre" }, n.new_text)) : null,
+    n.also.map(newerBox));
+}
+
+const RATING_AR = { yes: "نعم", partly: "جزئياً", no: "لا" };
+const REASON_AR = { wrong_law: "النظام غير الصحيح", wrong_article: "المادة غير الصحيحة", outdated: "نص قديم أو ملغى", unclear: "غير مفهوم", no_result: "لا نتيجة", other: "سبب آخر" };
+// التجربة المحدودة: يرى المستخدم سؤاله بعد الإخفاء ويعدله قبل أن يُحفظ، ولا يُحفظ شيء دون ضغطه «إرسال»
+function feedbackBox(kind, question, articleIds) {
+  if (!state.meta.pilot || !state.me || !question) return null;
+  const box = h("section", { class: "card no-print", "aria-label": "تقييم النتيجة" });
+  const open = async (rating) => {
+    try {
+      const text = h("textarea", { id: "fbQ", maxlength: "5000" }, (await api("/feedback/preview", { body: { text: question.slice(0, 5000) } })).text);
+      const reason = h("select", { id: "fbR" }, h("option", { value: "" }, "بلا تحديد"), Object.entries(REASON_AR).map(([k, v]) => h("option", { value: k }, v)));
+      const note = h("textarea", { id: "fbN", maxlength: "1000" }), err = h("div", { role: "alert" });
+      box.replaceChildren(h("h2", {}, "تقييمك: ", RATING_AR[rating]),
+        h("div", { class: "notice" }, "هذا ما سيُحفظ مع تقييمك. أخفينا ما تعرفنا عليه من أرقام وبريد، ولا نتعرف على الأسماء، فاحذف أي اسم أو تفصيل يدل عليك أو على غيرك."),
+        h("label", { for: "fbQ" }, "سؤالك كما سيُحفظ"), text, rating === "yes" ? null : [h("label", { for: "fbR" }, "ما المشكلة؟"), reason],
+        h("label", { for: "fbN" }, "ملاحظة (اختياري)"), note, err,
+        h("p", { class: "muted small" }, "لا يُحفظ معه اسمك ولا بريدك ولا وقت الإرسال، فلا يُحذف مع حسابك." + (kind === "analysis" ? " لكن سؤالاً مطابقاً لوصف قضية محفوظة لديك يمكن رده إليها، فغيّر صياغته إن أردت ألا يُعرف." : "")),
+        h("div", { class: "row" }, h("button", { class: "btn", onclick: async (e) => {
+          e.target.disabled = true;
+          try {
+            const r = await api("/feedback", { body: { kind, rating, question: text.value, reason: rating === "yes" ? null : reason.value || null, note: note.value, article_ids: [...new Set(articleIds)].slice(0, 5) } });
+            box.replaceChildren(h("p", { role: "status" }, r.message));
+          } catch (ex) { e.target.disabled = false; err.replaceChildren(errorBox(ex)); }
+        } }, "إرسال التقييم"), h("button", { class: "btn ghost", onclick: start }, "إلغاء")));
+      text.focus();
+    } catch (ex) { toast(ex.message); }
+  };
+  const start = () => box.replaceChildren(h("h2", {}, "هل أفادتك هذه النتيجة؟"), h("div", { class: "row" }, Object.entries(RATING_AR).map(([k, v]) => h("button", { class: "btn ghost", onclick: () => open(k) }, v))));
+  start();
+  return box;
+}
+
 async function pageSearch() {
   const inp = h("input", { type: "search", id: "sq", placeholder: "مثال: هل يحق للمؤجر إخراجي قبل نهاية العقد؟" });
   const out = h("div");
@@ -593,9 +698,10 @@ async function pageSearch() {
       out.replaceChildren(r.results.length ? h("div", {}, r.results.map((x) => h("div", { class: "cite" },
         h("div", { class: "row" }, h("a", { href: `#/doc/${x.document_id}?article=${x.id}` }, x.title, " — ", x.label), statusBadge(x.legal_status, x.legal_status_ar), demoBadge(x.is_demo), approvalBadge(x.approval_mode)),
         statusNotice(x.legal_status, x.is_demo),
-        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text),
+        h("p", {}, x.text.length > 400 ? x.text.slice(0, 400) + "…" : x.text), newerBox(x.newer),
         x.match_reasons && x.match_reasons.length ? h("p", { class: "small muted" }, "سبب الظهور: ", x.match_reasons.join(" · ")) : null))) : h("div", { class: "notice warn" }, r.message),
         r.amended && r.amended.length ? h("section", {}, h("h2", {}, "مواد معدلة قد تخص سؤالك"), r.amended.map((m) => h("div", { class: "cite" }, h("a", { href: `#/doc/${m.document_id}?article=${m.article_id}` }, m.title, " — ", m.label), amendedBox(m, m.official_url)))) : null,
+        feedbackBox("search", p.q, r.results.map((x) => x.id)) || "",
         state.me ? null : h("p", { class: "muted small" }, "الزوار يرون 5 نتائج. سجّل الدخول لنتائج أكثر."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -616,6 +722,7 @@ async function pageDoc(id, params) {
     render(
       h("p", { class: "muted small" }, h("a", { href: "#/library" }, "المكتبة"), " / ", d.title),
       h("h1", {}, d.title), statusNotice(d.legal_status, d.is_demo), d.is_demo ? h("div", { class: "notice warn" }, d.usage_rights) : null, d.legal_status === "repealed" ? h("div", { class: "notice bad" }, h("strong", {}, "ليس نافذاً: "), d.status_evidence || "أُلغيت هذه الوثيقة أو حلت محلها أخرى.") : STATUS_WARNINGS[d.approval_mode] ? h("div", { class: "notice warn" }, STATUS_WARNINGS[d.approval_mode]) : null,
+      newerBox(d.newer_document), d.newer_added.map(newerBox),
       hidden.length ? h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), `عُدلت ${hidden.length} من مواد هذه الوثيقة ولم يُدمج تعديلها آلياً، فلا تعتمد عليها الإجابات. يُعرض نصها القديم وبجانبه التعديل حيث توفرا: ${hidden.map((a) => a.label.replace("المادة ", "")).join("، ")}. راجعها في الرابط الرسمي.`) : null,
       h("div", { class: "card" }, h("dl", { class: "kv" },
         h("dt", {}, "النوع"), h("dd", {}, d.doc_type_ar), h("dt", {}, "الجهة المصدرة"), h("dd", {}, d.issuer), h("dt", {}, "الرقم"), h("dd", {}, d.doc_number || "—"),
@@ -634,14 +741,14 @@ async function pageDoc(id, params) {
             diffBox.replaceChildren(h("div", { class: "card diff" }, h("h3", {}, `مقارنة الإصدار ${r.old_version} بالإصدار ${r.new_version}`), r.ops.map((o) => h("div", { class: o.op }, o.op === "added" ? "+ " : o.op === "removed" ? "− " : "", o.text))));
           } }, "قارن بالإصدار السابق") : null)),
       diffBox,
-      h("div", { class: "card" }, d.articles.map((a) => h("div", { class: "article" + (a.id === target ? " target" : ""), id: `art-${a.id}` }, h("strong", {}, a.label), d.amended && d.amended[a.label] && hidden.includes(a) ? amendedBox(d.amended[a.label], d.official_url) : h("p", {}, a.text), d.adopted && d.adopted[a.label] ? adoptedBox(d.adopted[a.label], a.text) : null))),
+      h("div", { class: "card" }, d.articles.map((a) => h("div", { class: "article" + (a.id === target ? " target" : ""), id: `art-${a.id}` }, h("strong", {}, a.label), d.amended && d.amended[a.label] && hidden.includes(a) ? amendedBox(d.amended[a.label], d.official_url) : h("p", {}, a.text), d.adopted && d.adopted[a.label] ? adoptedBox(d.adopted[a.label], a.text) : null, newerBox(d.newer[a.label])))),
     );
     if (target) { const el = document.getElementById(`art-${target}`); if (el) el.scrollIntoView({ block: "center" }); }
   } catch (e) { render(errorBox(e)); }
 }
 
 async function pageJudgments() {
-  const inp = h("input", { type: "search", placeholder: "ابحث في الأحكام المنشورة" });
+  const inp = h("input", { type: "search", "aria-label": "ابحث في الأحكام المنشورة", placeholder: "ابحث في الأحكام المنشورة" });
   const out = h("div", {}, loading());
   async function run() {
     try {
@@ -672,13 +779,16 @@ async function pageJudgment(id) {
 async function pageCompare() {
   if (!requireLogin()) return;
   if (!can("compare.use")) { render(h("h1", {}, "المقارنة"), h("div", { class: "notice" }, "المقارنة متاحة في الباقة الاحترافية وباقات المحامين والشركات."), h("a", { href: "#/plans" }, "الاشتراكات")); return; }
-  const a = h("textarea", { placeholder: "النص الأول (مثلاً نسخة العقد القديمة)" }), b = h("textarea", { placeholder: "النص الثاني" });
-  const out = h("div"); const jOut = h("div"); const jIds = h("input", { type: "text", placeholder: "أرقام الأحكام مفصولة بفاصلة، مثل: 1,2" });
+  const a = h("textarea", { "aria-label": "النص الأول", placeholder: "النص الأول (مثلاً نسخة العقد القديمة)" }), b = h("textarea", { "aria-label": "النص الثاني", placeholder: "النص الثاني" });
+  const out = h("div"); const jOut = h("div"); const jIds = h("input", { type: "text", "aria-label": "أرقام الأحكام", placeholder: "أرقام الأحكام مفصولة بفاصلة، مثل: 1,2" });
   render(h("h1", {}, "مقارنة الوثائق والأحكام"),
     h("div", { class: "card" }, h("h2", {}, "مقارنة نصين"), h("div", { class: "grid" }, a, b),
       h("button", { class: "btn", onclick: async () => {
-        const r = await api("/compare/texts", { body: { left_text: a.value, right_text: b.value } });
-        out.replaceChildren(h("div", { class: "diff card" }, r.ops.map((o) => h("div", { class: o.op }, o.op === "added" ? "+ " : o.op === "removed" ? "− " : "", o.text))));
+        if (!a.value.trim() || !b.value.trim()) { toast("ألصق النصين أولاً"); return; }
+        try {
+          const r = await api("/compare/texts", { body: { left_text: a.value, right_text: b.value } });
+          out.replaceChildren(h("div", { class: "diff card" }, r.ops.map((o) => h("div", { class: o.op }, o.op === "added" ? "+ " : o.op === "removed" ? "− " : "", o.text))));
+        } catch (e) { out.replaceChildren(errorBox(e)); }
       } }, "قارن"), out),
     h("div", { class: "card" }, h("h2", {}, "مقارنة أحكام منشورة"), jIds, h("button", { class: "btn", onclick: async () => {
       try {
@@ -705,18 +815,25 @@ async function pagePlans() {
     const ps = await api("/plans");
     const lim = (v) => (v === null || v === undefined ? "غير محدود" : v);
     render(h("h1", {}, "الاشتراكات والفواتير"),
-      h("div", { class: "notice" }, "الأسعار لم تُحدد بعد، وبوابة الدفع غير مفعلة في هذا الإصدار. تُدار الحدود والأسعار من لوحة الإدارة."),
-      h("div", { class: "grid" }, ps.map((p) => h("div", { class: "card" }, h("h3", {}, p.name_ar), h("p", { class: "question" }, p.price_sar_monthly != null ? `${p.price_sar_monthly} ريال شهرياً` : "السعر يحدد لاحقاً"),
+      h("div", { class: "notice" }, ps.some((p) => p.price_sar_monthly != null) ? "الدفع الإلكتروني غير مفعّل بعد. للاشتراك أو تغيير الباقة " : "الأسعار لم تُحدد بعد، والدفع الإلكتروني غير مفعّل. للاستفسار ", supportLink("راسل الدعم"), "."),
+      h("div", { class: "grid" }, ps.map((p) => h("div", { class: "card" }, h("h2", {}, p.name_ar), h("p", { class: "question" }, p.price_sar_monthly != null ? `${p.price_sar_monthly} ريال شهرياً` : "السعر يحدد لاحقاً"),
         h("ul", { class: "small" }, h("li", {}, "التحليلات الشهرية: ", lim(p.monthly_analyses)), h("li", {}, "عمليات البحث: ", lim(p.monthly_searches)), h("li", {}, "رفع المستندات: ", lim(p.max_uploads)),
           p.can_compare ? h("li", {}, "مقارنة الوثائق والأحكام") : null, p.multi_user ? h("li", {}, "حسابات متعددة وصلاحيات") : null, p.private_library ? h("li", {}, "مكتبة داخلية خاصة") : null),
         state.me && state.me.user.plan_code === p.code ? h("span", { class: "badge ok" }, "باقتك الحالية") : null))));
   } catch (e) { render(errorBox(e)); }
 }
 
+function legalPage(title, sections, ...more) {
+  return h("div", { class: "card" }, h("h2", {}, title), sections.map(([head, text]) => [h("h3", {}, head), h("p", {}, text)]), more,
+    h("p", { class: "muted small" }, "تاريخ الإصدار: ", state.meta.terms_version));
+}
+
 async function pageHelp(sub) {
   render(loading());
-  const [gl, au, src] = await Promise.all([api("/glossary"), api("/authorities"), api("/sources")]);
-  const tabs = { guide: "كيف أستخدم المنصة", glossary: "شرح المصطلحات", authorities: "دليل الجهات", sources: "سجل المصادر", privacy: "الخصوصية" };
+  const get = (path, tab) => (sub === tab ? api(path) : null);
+  const [gl, au, src] = await Promise.all([get("/glossary", "glossary"), get("/authorities", "authorities"), get("/sources", "sources")]);
+  const op = state.meta.operator, who = op.name || "الجهة المشغلة (لم يُحدد اسمها بعد)";
+  const tabs = { guide: "كيف أستخدم المنصة", glossary: "شرح المصطلحات", authorities: "دليل الجهات", sources: "سجل المصادر", terms: "الشروط", privacy: "الخصوصية", contact: "تواصل معنا" };
   const cur = tabs[sub] ? sub : "guide";
   const body = {
     guide: () => h("div", { class: "card" }, h("ol", { class: "steps" },
@@ -726,7 +843,7 @@ async function pageHelp(sub) {
       h("li", {}, "اضغط «حلّل مشكلتي». ستحصل على تقرير منظم من 12 قسماً."),
       h("li", {}, "افتح كل استشهاد لترى المادة كاملة في وثيقتها، وتحقق من حالتها وتاريخ آخر تحقق."),
       h("li", {}, "احفظ التقرير أو اطبعه أو شاركه برابط آمن مؤقت.")),
-      h("h3", {}, "ماذا تعني أوصاف التقييم؟"), h("ul", {},
+      h("h2", { class: "card-title" }, "ماذا تعني أوصاف التقييم؟"), h("ul", {},
         h("li", {}, "«توجد نصوص تدعم الموقف وفق الوقائع الحالية»: وجدنا نصوصاً معتمدة تتصل بحقك بحسب روايتك."),
         h("li", {}, "«الموقف محتمل ويتوقف على إثبات محدد»: النص موجود لكن نتيجته تعتمد على ما تستطيع إثباته."),
         h("li", {}, "«توجد نقاط ضعف أو مخاطر»: هناك التزامات أو تعارضات قد يُحتج بها عليك."),
@@ -737,15 +854,45 @@ async function pageHelp(sub) {
       h("table", {}, h("thead", {}, h("tr", {}, ["الجهة", "الفئة", "طريقة الوصول", "الحالة", "آخر تحقق"].map((x) => h("th", {}, x)))),
         h("tbody", {}, src.map((s) => h("tr", {}, h("td", {}, h("a", { href: s.home_url, target: "_blank", rel: "noopener noreferrer" }, s.name_ar)), h("td", {}, s.category), h("td", {}, ACCESS_AR[s.access_method] || s.access_method),
           h("td", {}, s.status === "active" ? h("span", { class: "badge ok" }, "نشط") : s.status === "stopped" ? h("span", { class: "badge bad" }, "متوقف") : h("span", { class: "badge warn" }, "يحتاج مراجعة")), h("td", {}, fmtDate(s.last_verified_at))))))),
-    privacy: () => h("div", { class: "card" }, h("ul", {},
-      h("li", {}, "نجمع الحد الأدنى: بريدك واسمك ووصف مشكلتك ومستنداتك التي ترفعها بنفسك، لغرض تقديم التحليل فقط."),
-      h("li", {}, "نخفي تلقائياً أرقام الهوية والجوال والآيبان والبطاقات والبريد من النصوص."),
-      h("li", {}, "الملفات مشفرة عند التخزين وتُحذف تلقائياً بعد مدة الاحتفاظ المحددة."),
-      h("li", {}, "لا نستخدم مستنداتك لتدريب النماذج، ولا نرسلها لمزود خارجي دون موافقتك."),
-      h("li", {}, "يمكنك تنزيل بياناتك أو حذف حسابك بالكامل من صفحة الإعدادات."),
-      h("li", {}, "لا ندّعي الحصول على شهادات امتثال قبل إجراء التقييم الفعلي.")), h("a", { href: "#/settings" }, "إعدادات الخصوصية والحساب")),
+    terms: () => legalPage("شروط الاستخدام", [
+      ["ما هذه الخدمة", `تشغّل المنصة ${who}. تعرض نصوصاً نظامية سعودية منشورة من جهاتها الرسمية، وتربط وصفك للمشكلة بما يتصل بها من مواد.`],
+      ["ليست استشارة ولا تمثيلاً", "ما تعرضه المنصة معلومات عامة تُختار آلياً، ولا تنشئ علاقة محامٍ بموكل، ولا تغني عن محامٍ مرخص. لا نتوقع حكم المحكمة ولا نضمن نتيجة. إن كانت لديك مهلة أو جلسة قريبة فراجع محامياً أو الجهة المختصة فوراً."],
+      ["دقة النصوص", "ننقل النص من مصدره الرسمي ونذكر رابطه وتاريخ أخذه، وننبه حين لا نعرف حالة نفاذه أو تعديلاته. النسخة الرسمية عند الجهة المصدرة هي المرجع عند أي اختلاف، والمكتبة لا تشمل كل الأنظمة."],
+      ["ما يلزمك", "أن تكون بلغت 18 سنة أو تستخدم المنصة بعلم وليك، وأن تحفظ كلمة مرورك، وأن تصف ما حدث بصدق، وألا تكتب بيانات غيرك بلا حاجة ولا حق."],
+      ["ما لا يُسمح به", "تعطيل المنصة أو تجاوز حدودها أو سحب محتواها آلياً، أو استخدامها في الإضرار بغيرك أو انتحال صفته، أو تقديم تقاريرها على أنها صادرة من محامٍ أو جهة رسمية."],
+      ["الباقات", "حدود كل باقة وسعرها إن وُجد معروضة في صفحة الاشتراكات. لا يُحصّل منك شيء داخل المنصة قبل أن يظهر السعر وتوافق عليه."],
+      ["إيقاف الحساب", "لك أن تحذف حسابك متى شئت من صفحة الحساب والخصوصية. ولنا أن نوقف حساباً يخالف هذه الشروط بعد إشعاره، إلا إن كان في الانتظار ضرر على غيره."],
+      ["النظام الواجب التطبيق", "تخضع هذه الشروط لأنظمة المملكة العربية السعودية وتختص بها محاكمها، ولا ينقص شيء فيها حقاً يقرره لك النظام."],
+      ["تغيير الشروط", "إن غيّرنا الشروط غيّرنا تاريخ إصدارها أدناه."],
+    ]),
+    privacy: () => legalPage("سياسة الخصوصية", [
+      ["من المسؤول عن بياناتك", `${who} هي جهة التحكم في بياناتك وفق نظام حماية البيانات الشخصية.`],
+      ["ما نجمعه ولماذا", "بريدك واسمك لفتح الحساب، ووصف مشكلتك وإجاباتك والمستندات التي ترفعها لتقديم التحليل، وسجل بالعمليات الحساسة لحماية الحسابات. لا نطلب رقم هويتك ولا أرقام حساباتك."],
+      ["كيف نحميها", "نخفي آلياً ما نتعرف عليه من أرقام الهوية والجوال والآيبان والبطاقات والبريد في النصوص، وقد يفوتنا بعضها فلا تكتبها. الملفات المرفوعة ونصوصها مشفرة عند التخزين. وصف القضية محفوظ في قاعدة بيانات المنصة ولا يصل إليه غيرك إلا مشغّل الخادم."],
+      ...(state.meta.pilot ? [["تقييمات التجربة المحدودة", "إن قيّمت نتيجة حفظنا السؤال الذي وافقت على إرساله بعد أن تراه، وتقييمك وملاحظتك وعناوين المواد المعروضة واليوم، بلا اسمك ولا بريدك، فلا تُحذف مع حسابك. وسؤال مطابق لوصف قضية محفوظة لديك يمكن رده إليها ما دامت محفوظة. نستعملها لتحسين الإجابات ونحذفها بعد انتهاء التجربة."]] : []),
+      ["كم نحتفظ بها", `${state.meta.auto_delete_files ? `المستندات تُحذف آلياً بعد ${state.meta.file_retention_days} يوماً من رفعها.` : "المستندات تبقى على الجهاز الذي يشغّل المنصة حتى تحذفها."} القضايا والتقارير تبقى حتى تحذفها أو تحذف حسابك. سجل العمليات يبقى بعد حذف الحساب بلا هوية صاحبه. وقد تبقى نسخ احتياطية إلى حين دورها في الحذف.`],
+      ["مع من نشاركها", (state.meta.external_ai || {}).enabled ? "لا نبيع بياناتك. لا يُرسل وصف قضيتك إلى مزود ذكاء اصطناعي خارجي إلا إذا وافقت على ذلك في القضية نفسها، ولك سحب موافقتك." : "لا نبيع بياناتك، ولا نرسلها إلى أي مزود خارجي: التحليل كله يجري داخل المنصة. ولا تُستخدم لتدريب نماذج."],
+      ["الروابط التي تشاركها", "الرابط المشترك يعرض النصوص النظامية دون وقائعك، وينتهي بعد 7 أيام، ويمكنك إلغاؤه من صفحة التقرير."],
+      ["ملفات الارتباط", "لا نستخدم ملفات ارتباط ولا أدوات تتبع. يُحفظ في متصفحك رمز دخولك وتفضيلات العرض فقط."],
+      ["حقوقك", "لك أن تطلع على بياناتك وتنزّل نسخة منها وتطلب تصحيحها وتحذفها. التنزيل والحذف متاحان من صفحة الحساب والخصوصية، وما عداهما بمراسلة الدعم. ولك أن تشتكي إلى الهيئة السعودية للبيانات والذكاء الاصطناعي (سدايا)."],
+    ], h("a", { href: "#/settings" }, "الحساب والخصوصية")),
+    contact: () => h("div", { class: "card" }, h("h2", {}, "تواصل معنا"),
+      h("dl", { class: "kv" }, h("dt", {}, "الجهة المشغلة"), h("dd", {}, op.name || "لم تُحدد بعد"), h("dt", {}, "بريد الدعم"), h("dd", {}, op.support_email ? h("a", { href: `mailto:${op.support_email}` }, op.support_email) : "لم يُحدد بعد")),
+      h("p", { class: "muted small" }, "للإبلاغ عن خطأ في استشهاد بعينه استخدم الزر الموجود تحته في التقرير، ليصلنا مع مادته.")),
   }[cur]();
   render(h("h1", {}, "مركز المساعدة"), h("div", { class: "tabs" }, Object.entries(tabs).map(([k, v]) => h("button", { class: k === cur ? "on" : null, onclick: () => (location.hash = `#/help/${k}`) }, v))), body);
+}
+
+function deleteForm() {
+  const pw = h("input", { type: "password", id: "delPw", autocomplete: "current-password", required: true });
+  const out = h("div");
+  return h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    if (!confirm("سيُحذف حسابك وكل قضاياك ومستنداتك وتقاريرك نهائياً. هل أنت متأكد؟")) return;
+    try { await api("/me/delete", { body: { password: pw.value } }); logout(); toast("حُذف الحساب وبياناته"); }
+    catch (ex) { out.replaceChildren(errorBox(ex)); }
+  } }, h("p", { class: "small" }, "يُحذف الحساب والقضايا والمستندات والتقارير نهائياً، ولا يمكن استرجاعها. نزّل نسخة من بياناتك أولاً إن أردت."),
+    h("label", { for: "delPw" }, "كلمة المرور للتأكيد"), pw, out, h("button", { class: "btn danger", style: "margin-top:10px" }, "احذف حسابي نهائياً"));
 }
 
 async function pageSettings() {
@@ -762,17 +909,17 @@ async function pageSettings() {
         h("button", { class: "btn ghost", onclick: async () => {
           const data = await api("/me/export"); const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
           const a = h("a", { href: URL.createObjectURL(blob), download: "my-data.json" }); document.body.append(a); a.click(); a.remove();
-        } }, "تنزيل نسخة من بياناتي"),
-        h("button", { class: "btn danger", onclick: async () => {
-          if (!confirm("سيُحذف حسابك وكل قضاياك ومستنداتك وتقاريرك نهائياً. هل أنت متأكد؟")) return;
-          await api("/me", { method: "DELETE" }); toast("حُذف الحساب"); logout();
-        } }, "حذف حسابي وبياناتي"))),
+        } }, "تنزيل نسخة من بياناتي")),
+      h("details", { style: "margin-top:14px" }, h("summary", {}, "حذف حسابي وبياناتي"), deleteForm())),
+    h("div", { class: "card" }, h("h2", {}, "كلمة المرور والجلسات"), passwordForm(() => pageSettings()),
+      h("hr"), h("p", { class: "small" }, "إن دخلت من جهاز لا تستخدمه الآن فأنهِ كل الجلسات، ثم سجّل الدخول من جديد."),
+      h("button", { class: "btn ghost", onclick: async () => { const r = await api("/me/logout-all", { method: "POST" }); logout(); toast(r.message); } }, "إنهاء كل الجلسات")),
     h("div", { class: "card" }, h("h2", {}, "حجم الخط"), h("div", { class: "row" }, [14, 16, 18, 20].map((s) => h("button", { class: "chip", onclick: () => { document.documentElement.style.setProperty("--fs", s + "px"); localStorage.setItem("sla_fs", s); } }, s === 16 ? "عادي" : s + "px")))));
 }
 
 function mfaCard(user, codesLeft) {
   const box = h("div");
-  const setToken = (t) => { state.token = t; localStorage.setItem("sla_token", t); };
+  const setToken = saveToken;
   const code = () => h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", placeholder: "123456" });
   if (user.mfa_enabled) {
     const pw = h("input", { type: "password", autocomplete: "current-password", placeholder: "كلمة المرور" }); const c = code();
@@ -815,7 +962,7 @@ async function pageAdmin(tab) {
   if (!isStaff()) { render(h("div", { class: "notice bad" }, "هذه الصفحة لفريق إدارة المحتوى فقط.")); return; }
   const tabs = { stats: "نظرة عامة", library: "حالة المكتبة", collection: "حصر المصادر", queue: "قائمة المراجعة", import: "استيراد وثيقة", docs: "الوثائق", sources: "سجل المصادر", judgments: "الأحكام", citations: "بلاغات الاستشهاد" };
   if (can("explanations.review")) tabs.explanations = "مراجعة الشروح";
-  if (can("users.manage")) Object.assign(tabs, { users: "المستخدمون", plans: "الباقات والأسعار", audit: "سجل التدقيق" });
+  if (can("users.manage")) Object.assign(tabs, { users: "المستخدمون", plans: "الباقات والأسعار", pilot: "تقييمات التجربة", audit: "سجل التدقيق" });
   const cur = tabs[tab] ? tab : "stats";
   const body = h("div", {}, loading());
   render(h("h1", {}, "لوحة الإدارة"), h("div", { class: "tabs" }, Object.entries(tabs).map(([k, v]) => h("button", { class: k === cur ? "on" : null, onclick: () => (location.hash = `#/admin/${k}`) }, v))), body);
@@ -841,14 +988,30 @@ function extractionBox(v) {
 
 const ACCESS_AR = { official_api: "API رسمي", manual_download: "تنزيل يدوي", rss: "RSS", public_web: "صفحة ويب عامة", manual_entry: "إدخال يدوي", manual: "يدوي" };
 const SRC_STATUS_AR = { active: "نشط", needs_review: "يحتاج مراجعة", stopped: "متوقف" };
-const tbl = (heads, rowsArr) => h("div", { class: "table-wrap card" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", {}, x)))), h("tbody", {}, rowsArr)));
+const tbl = (heads, rowsArr, cls) => h("div", { class: "table-wrap card" }, h("table", { class: cls }, h("thead", {}, h("tr", {}, heads.map((x) => h("th", {}, x)))), h("tbody", {}, rowsArr)));
 
 const ADMIN = {
+  async pilot() {
+    const d = await api("/admin/pilot");
+    const del = (id) => async () => { if (!confirm("حذف هذا التقييم نهائياً؟")) return; await api(`/admin/pilot/${id}`, { method: "DELETE" }); pageAdmin("pilot"); };
+    return h("div", {}, d.on ? null : h("div", { class: "notice warn" }, "التجربة المحدودة غير مفعّلة (PILOT_MODE)."),
+      h("div", { class: "row" }, Object.entries(RATING_AR).map(([k, v]) => h("span", {}, `${v}: ${d.counts[k] || 0}`)),
+        h("button", { class: "btn ghost", onclick: async () => {
+          const r = await fetch("/api/admin/pilot.csv", { headers: { Authorization: `Bearer ${state.token}` } });
+          if (!r.ok) return toast("تعذر التنزيل");
+          const url = URL.createObjectURL(await r.blob()); const a = h("a", { href: url, download: "pilot-feedback.csv" }); document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+        } }, "تنزيل الكل (CSV)")),
+      d.items.length ? d.items.map((r) => h("div", { class: "card" }, h("p", {}, h("strong", {}, RATING_AR[r.rating]), r.reason ? ` · ${REASON_AR[r.reason]}` : "", ` · ${r.kind === "search" ? "بحث" : "تحليل قضية"} · ${r.day} · ${r.app_version}`),
+        h("p", { class: "pre" }, r.question), r.note ? h("p", {}, "ملاحظة: ", r.note) : null, r.shown.length ? h("p", { class: "small muted" }, "ما عُرض: ", r.shown.join("؛ ")) : null,
+        h("button", { class: "btn ghost", onclick: del(r.id) }, "حذف"))) : h("div", { class: "card empty" }, "لا تقييمات بعد."));
+  },
   async stats() {
-    const s = await api("/admin/stats");
+    const [s, ready] = await Promise.all([api("/admin/stats"), can("audit.read") ? api("/admin/readiness") : null]);
+    const blockers = ready ? ready.launch_blockers : [];
     const labels = { documents: "الوثائق", approved_documents: "وثائق معتمدة", demo_documents: "وثائق تجريبية", pending_versions: "إصدارات قيد المراجعة", articles_indexed: "مواد مفهرسة",
       judgments: "الأحكام", sources: "المصادر المسجلة", sources_active: "مصادر نشطة", users: "المستخدمون", analyses: "التحليلات", unsupported_answers: "إجابات بلا سند كافٍ", open_citation_reports: "بلاغات استشهاد مفتوحة" };
-    return h("div", { class: "grid" }, Object.entries(labels).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, s[k]))));
+    return h("div", {}, blockers.length ? h("div", { class: "notice warn" }, h("strong", {}, "قبل فتح المنصة للجمهور:"), h("ul", {}, blockers.map((b) => h("li", {}, b.message)))) : null,
+      h("div", { class: "grid" }, Object.entries(labels).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, s[k])))));
   },
   async library() {
     const s = await api("/admin/library-status");
@@ -868,7 +1031,7 @@ const ADMIN = {
       targets: "وثائق مستهدفة", targets_with_known_url: "لها رابط رسمي معروف", targets_downloaded: "نُزّلت فعلاً", official_documents: "وثائق رسمية في المكتبة", official_with_original: "لها أصل محفوظ وبصمة",
       official_pending_review: "تنتظر مراجعة قانونية", official_approved: "معتمدة", official_repealed_or_amended: "معدلة أو ملغاة", extraction_failures: "إخفاقات استخراج", judgments_official: "أحكام رسمية", attempts_logged: "محاولات مسجلة" };
     return h("div", {},
-      h("div", { class: "notice" }, h("strong", {}, s.label, ": "), "الأرقام من قاعدة البيانات بتاريخ ", fmtDate(s.generated_at), ". تسجيل جهة أو هدف ليس دليلاً على جمع وثائقه، ولا تُعتمد أي وثيقة مجموعة دون مراجعة بشرية."),
+      h("div", { class: "notice" }, h("strong", {}, s.label, ": "), "الأرقام من قاعدة البيانات بتاريخ ", fmtDate(s.generated_at), ". تسجيل جهة أو هدف ليس دليلاً على جمع وثائقه."),
       h("div", { class: "grid" }, Object.entries(kv).map(([k, v]) => h("div", { class: "card" }, h("div", { class: "muted small" }, v), h("div", { class: "question" }, t[k])))),
       can("sources.manage") ? h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: async () => { try { const r = await api("/admin/collection/check-sources", { body: {} }); toast("انتهى الفحص: " + JSON.stringify(r.by_result)); pageAdmin("collection"); } catch (e) { toast(e.message); } } }, "فحص الوصول إلى الجهات الآن")) : null,
       h("h3", {}, "التغطية حسب القطاع"),
@@ -1001,10 +1164,18 @@ const ADMIN = {
     const us = await api("/admin/users");
     const roles = ["individual", "pro", "lawyer", "company", "content_manager", "reviewer", "admin"];
     const plans = await api("/plans");
-    return tbl(["المستخدم", "الدور", "الباقة", "الحالة"], us.map((u) => h("tr", {}, h("td", {}, u.display_name, h("div", { class: "small muted", dir: "ltr" }, u.email)),
-      h("td", {}, h("select", { onchange: async (e) => { try { await api(`/admin/users/${u.id}`, { method: "PATCH", body: { role: e.target.value } }); toast("حُدّث الدور"); } catch (er) { toast(er.message); } } }, roles.map((r) => h("option", { value: r, selected: r === u.role }, r)))),
-      h("td", {}, h("select", { onchange: async (e) => { await api(`/admin/users/${u.id}`, { method: "PATCH", body: { plan_code: e.target.value } }); toast("حُدّثت الباقة"); } }, plans.map((p) => h("option", { value: p.code, selected: p.code === u.plan_code }, p.name_ar)))),
-      h("td", {}, u.is_active ? "نشط" : "معطل"))));
+    return tbl(["المستخدم", "الدور", "الباقة", "الحالة", "كلمة المرور"], us.filter((u) => !u.email.startsWith("auto-approval@")).map((u) => h("tr", {}, h("td", {}, u.display_name, h("div", { class: "small muted", dir: "ltr" }, u.email)),
+      h("td", {}, h("select", { "aria-label": `دور ${u.display_name}`, onchange: async (e) => { try { await api(`/admin/users/${u.id}`, { method: "PATCH", body: { role: e.target.value } }); toast("حُدّث الدور"); } catch (er) { toast(er.message); } } }, roles.map((r) => h("option", { value: r, selected: r === u.role }, r)))),
+      h("td", {}, h("select", { "aria-label": `باقة ${u.display_name}`, onchange: async (e) => { await api(`/admin/users/${u.id}`, { method: "PATCH", body: { plan_code: e.target.value } }); toast("حُدّثت الباقة"); } }, plans.map((p) => h("option", { value: p.code, selected: p.code === u.plan_code }, p.name_ar)))),
+      h("td", {}, u.is_active ? "نشط" : "معطل", " ", u.id === state.me.user.id ? null : h("button", { class: "ref", onclick: async () => {
+        if (u.is_active && !confirm(`تعطيل حساب ${u.display_name}؟ لن يستطيع الدخول حتى تعيد تفعيله.`)) return;
+        await api(`/admin/users/${u.id}`, { method: "PATCH", body: { is_active: u.is_active ? 0 : 1 } }); toast("حُدّثت الحالة"); pageAdmin("users");
+      } }, u.is_active ? "تعطيل" : "تفعيل")),
+      h("td", {}, u.id === state.me.user.id ? "—" : h("button", { class: "ref", onclick: async (e) => {
+        if (!confirm(`كلمة مرور مؤقتة لحساب ${u.display_name}؟ ستتوقف كلمته الحالية وتنتهي جلساته.`)) return;
+        const cell = e.target.parentNode, r = await api(`/admin/users/${u.id}/reset-password`, { method: "POST" });
+        cell.replaceChildren(h("code", { style: "direction:ltr;user-select:all" }, r.temporary_password), h("div", { class: "small muted" }, r.message));
+      } }, "كلمة مؤقتة")))), "stack");
   },
   async plans() {
     const ps = await api("/plans");
@@ -1025,7 +1196,7 @@ const ADMIN = {
 // ------------------------------------------------------------------ الموجّه
 async function loadMe() {
   if (!state.token) { state.me = null; return; }
-  try { state.me = await api("/me"); } catch { state.me = null; }
+  try { state.me = await api("/me", { anyPage: true }); } catch { state.me = null; }
   buildNav();
 }
 
@@ -1033,17 +1204,22 @@ async function router() {
   const [path, qs] = (location.hash.slice(1) || "/").split("?");
   const params = new URLSearchParams(qs || "");
   const parts = path.split("/").filter(Boolean);
+  state.page += 1;
   buildNav();
   document.getElementById("nav").classList.remove("open");
+  document.getElementById("menuBtn").setAttribute("aria-expanded", "false");
   const routes = {
     "": pageHome, login: () => pageLogin(false), register: () => pageLogin(true), dashboard: pageDashboard, new: pageNew,
     case: () => pageCase(parts[1]), analysis: () => pageAnalysis(parts[1]), shared: () => pageShared(parts[1]), cases: pageCases, reports: pageReports,
     library: pageLibrary, services: () => pageServices(parts[1]), search: pageSearch, doc: () => pageDoc(parts[1], params), judgments: pageJudgments, judgment: () => pageJudgment(parts[1]),
-    compare: pageCompare, alerts: pageAlerts, plans: pagePlans, help: () => pageHelp(parts[1]), settings: pageSettings, admin: () => pageAdmin(parts[1]),
+    compare: pageCompare, alerts: pageAlerts, plans: pagePlans, help: () => pageHelp(parts[1]), settings: pageSettings, password: pagePassword, admin: () => pageAdmin(parts[1]),
   };
+  if (mustChange() && !["password", "help", "shared"].includes(parts[0])) { location.hash = "#/password"; return; }
   const fn = routes[parts[0] || ""];
   if (!fn) { render(h("div", { class: "card empty" }, "الصفحة غير موجودة. ", h("a", { href: "#/" }, "العودة للرئيسية"))); return; }
   try { await fn(); } catch (e) { render(errorBox(e)); }
+  const h1 = $app.querySelector("h1");
+  document.title = (h1 && parts[0] ? h1.textContent + " · " : "") + "المستشار القانوني الذكي السعودي";
 }
 
 (async function init() {

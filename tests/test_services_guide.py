@@ -373,6 +373,34 @@ def test_saved_procedure_answers_are_readable_for_the_data_export(client):
                                         {"question": "هل حلّ موعد السداد؟", "answer": "نعم، ولم تمض عليه 10 سنوات"}]
 
 
+def test_my_data_export_has_the_saved_procedure(client):
+    a, _ = make_user(client, plan="pro")
+    cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
+    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"instrument": "cheque"}}, headers=a)
+    case = next(c for c in client.get("/api/me/export", headers=a).json()["cases"] if c["id"] == cid)
+    assert case["procedure_answers"] == [{"question": "ما الذي يثبت المبلغ لديك؟", "answer": "شيك"}]
+
+
+def test_deleting_the_account_deletes_the_saved_procedure(client):
+    a, _ = make_user(client, plan="pro")
+    cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
+    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"instrument": "cheque"}}, headers=a)
+    assert client.post("/api/me/delete", json={"password": "Passw0rd1234"}, headers=a).status_code == 200
+    assert db.q1("SELECT 1 FROM case_procedures WHERE case_id=?", (cid,)) is None
+
+
+def test_deleted_staff_leaves_the_check_without_an_identity(client):
+    h, uid = make_user(client, role="content_manager")
+    try:
+        assert client.post("/api/admin/services/lawsuit/check", json={"status": "verified", "note": "طابقت الصفحة"}, headers=h).status_code == 200
+        assert client.post("/api/me/delete", json={"password": "Passw0rd1234"}, headers=h).status_code == 200
+        assert db.q1("SELECT 1 FROM service_checks WHERE note='طابقت الصفحة' AND actor_id IS NULL")
+        assert db.q1("SELECT 1 FROM service_checks WHERE actor_id=?", (uid,)) is None
+    finally:
+        with db.tx() as c:
+            c.execute("DELETE FROM service_checks WHERE note='طابقت الصفحة'")
+
+
 def test_answers_out_of_order_or_unknown_are_ignored():
     assert route.clean({"amount": "yes", "instrument": "cheque", "origin": "bank", "due": "ربما"}) == {"instrument": "cheque"}
 

@@ -101,7 +101,7 @@ def test_account_deletion_removes_data(client):
     analyze(client, h, cid)
     exp = client.get("/api/me/export", headers=h).json()
     assert exp["cases"][0]["id"] == cid
-    assert client.delete("/api/me", headers=h).status_code == 200
+    assert client.post("/api/me/delete", json={"password": "Passw0rd1234"}, headers=h).status_code == 200
     assert q1("SELECT 1 FROM cases WHERE owner_id=?", (uid,)) is None
     assert q1("SELECT 1 FROM user_files WHERE owner_id=?", (uid,)) is None
     assert client.get("/api/me", headers=h).status_code == 401
