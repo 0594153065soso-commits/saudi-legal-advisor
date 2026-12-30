@@ -123,3 +123,14 @@ th { color: var(--muted); font-weight: 600; }
 .amended-cols > div { background: var(--surface-2); border-radius: var(--radius); padding: 10px 14px; min-width: 0; }
 .amended-cols p { white-space: pre-line; overflow-wrap: anywhere; }
 @media (max-width: 700px) { .amended-cols { grid-template-columns: 1fr; } }
+/* جداول طويلة على الجوال: كل صف بطاقة بدل تمرير أفقي */
+@media (max-width: 700px) {
+  table.stack thead { display: none; }
+  table.stack tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.stack td { display: inline; border: 0; padding: 0 0 0 8px; }
+  table.stack td:first-child { display: block; padding: 0 0 6px; font-weight: 600; }
+}
+.kv dd { overflow-wrap: anywhere; min-width: 0; }
+td select { min-width: 110px; }
+.menu-btn { background: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px; font: inherit; color: var(--text); cursor: pointer; min-height: 44px; }
+.card-title { font-size: 1.05rem; margin: 1em 0 .4em; }

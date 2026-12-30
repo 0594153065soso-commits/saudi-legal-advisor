@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from .. import files as filesvc
 from ..db import q, q1, rows, tx
-from ..config import settings
+from ..config import TERMS_VERSION, settings
 from ..security import (ROLE_LABELS, STAFF_ROLES, audit, check_login_allowed, clear_login_failures, current_user, decrypt, encrypt, hash_password, make_token, rate_limit, record_login_failure,
                         totp_new_secret, totp_verify, validate_password_strength, user_perms, verify_password)
 
@@ -48,7 +48,7 @@ def register(body: RegisterIn):
         cur = c.execute("INSERT INTO users(email, display_name, password_hash, role, plan_code) VALUES (?,?,?,?,?)",
                         (email, body.display_name.strip(), hash_password(body.password), "individual", "free"))
     u = dict(q1("SELECT * FROM users WHERE id=?", (cur.lastrowid,)))
-    audit(u["id"], "user.register", f"user:{u['id']}")
+    audit(u["id"], "user.register", f"user:{u['id']}", f"terms:{TERMS_VERSION}")
     return {"token": make_token(u["id"], u["role"]), "user": _public_user(u)}
 
 

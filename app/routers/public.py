@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import adoption, amended, analysis, library
-from ..config import settings
+from ..config import TERMS_VERSION, settings
 from ..llm import external_ai_info
 from ..db import q, q1, rows
 from ..security import optional_user, rate_limit, require
@@ -18,6 +18,9 @@ def meta():
         "demo_documents": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=1")["n"],
         "external_ai": external_ai_info(),
         "strict_sources": settings.strict_sources,
+        "operator": {"name": settings.operator_name, "support_email": settings.support_email},
+        "terms_version": TERMS_VERSION,
+        "file_retention_days": settings.file_retention_days,
         "official_documents": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=0 AND current_version_id IS NOT NULL AND org_id IS NULL")["n"],
     }
 

@@ -27,6 +27,8 @@ def load_env_file(path: Path) -> None:
 
 load_env_file(Path(os.environ.get("ENV_FILE", BASE_DIR / ".env")))
 
+TERMS_VERSION = "2026-12-30"  # يُسجل مع كل حساب جديد. غيّره عند تغيير نص الشروط أو الخصوصية في static/app.js
+
 
 def _env(name: str, default: str | None = None) -> str | None:
     return os.environ.get(name, default)
@@ -67,6 +69,9 @@ class Settings:
     # صفحة توثيق API تحمّل ملفاتها من شبكة خارجية، فتُغلق في الاستخدام الشخصي وفي الإنتاج
     api_docs: bool = field(default_factory=lambda: _env("API_DOCS", "false" if _env("PERSONAL_USE", "false").lower() == "true" or _env("APP_ENV") == "production" else "true").lower() == "true")
     warm_up: bool = field(default_factory=lambda: _env("WARM_UP", "true" if _env("APP_ENV") == "production" else "false").lower() == "true")
+    # تظهر في الشروط والخصوصية والتذييل: من يشغّل المنصة وكيف يُراسل. فارغة = يظهر أنها غير محددة ويمنعها فحص الجاهزية
+    operator_name: str = field(default_factory=lambda: (_env("OPERATOR_NAME") or "").strip())
+    support_email: str = field(default_factory=lambda: (_env("SUPPORT_EMAIL") or "").strip())
     min_retrieval_score: float = field(default_factory=lambda: float(_env("MIN_RETRIEVAL_SCORE", "0.08")))
 
     def __post_init__(self):

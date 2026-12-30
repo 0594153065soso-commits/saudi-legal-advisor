@@ -51,3 +51,26 @@ jobs:
           curl -fsS -H 'content-type: application/json' -d '{"email":"ci@example.com","password":"Passw0rd1234"}' http://127.0.0.1:8000/api/auth/login > /dev/null
       - if: failure()
         run: docker logs app
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: التثبيت
+        run: |
+          pip install -r requirements.lock
+          npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: فحص الواجهة على عرض الجوال والحاسوب
+        env:
+          ADMIN_EMAIL: admin@ci.example.com
+          ADMIN_PASSWORD: AdminPass1234
+          RATE_LIMIT_PER_MINUTE: "5000"
+        run: |
+          uvicorn app.main:app --port 8000 --log-level warning &
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8000/api/health && break || sleep 1; done
+          node tests/browser/launch.cjs http://127.0.0.1:8000

@@ -480,13 +480,26 @@ def collection_fetch_target(target_id: int, user=Depends(require("sources.manage
     return res
 
 
+def launch_blockers() -> list[dict]:
+    """ما يمنع فتح المنصة للجمهور ولا يصلحه الكود: إعدادات وقرارات عند المالك."""
+    from ..config import settings
+    checks = [
+        ("production_mode", settings.env == "production", "المنصة ليست في وضع الإنتاج (APP_ENV=production)"),
+        ("operator_name", settings.operator_name, "اسم الجهة المشغلة غير محدد (OPERATOR_NAME)"),
+        ("support_email", settings.support_email, "بريد الدعم غير محدد (SUPPORT_EMAIL)"),
+        ("prices", not q1("SELECT 1 FROM plans WHERE active=1 AND code<>'free' AND price_sar_monthly IS NULL"), "أسعار الباقات المدفوعة غير محددة"),
+        ("official_documents", q1("SELECT 1 FROM documents WHERE is_demo=0 AND current_version_id IS NOT NULL"), "لا وثائق رسمية في المكتبة"),
+    ]
+    return [{"code": code, "message": message} for code, ok, message in checks if not ok]
+
+
 @router.get("/readiness")
 def readiness(user=Depends(require("audit.read"))):
     """فحص جاهزية التشغيل: الوضع الصارم، البيانات التجريبية، صلاحية معرّف النموذج."""
     from ..config import settings
     from ..llm import check_model_ready
     return {
-        "env": settings.env, "strict_sources": settings.strict_sources,
+        "env": settings.env, "strict_sources": settings.strict_sources, "launch_blockers": launch_blockers(),
         "demo_documents_present": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=1 AND is_enabled=1")["n"],
         "eligible_documents": q1(f"SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.current_version_id IS NOT NULL AND {library.eligibility_clause()}")["n"],
         "active_sources": q1("SELECT COUNT(*) n FROM sources WHERE status='active'")["n"],
