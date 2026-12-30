@@ -1,6 +1,7 @@
 """كل مسار إدارة مغلق على الزائر والمستخدم العادي، وكل مسار شخصي مغلق على الزائر وعلى مستخدم آخر، بما فيها ما يُضاف لاحقاً."""
 import re
 
+from app.db import tx
 from app.main import app
 from tests.conftest import make_user, new_case
 
@@ -57,3 +58,14 @@ def test_another_user_cannot_reach_a_case_or_its_report(client, user):
         tried += 1
     assert tried >= 9
     assert client.get(f"/api/cases/{cid}", headers=owner).status_code == 200
+
+
+def test_another_user_cannot_add_a_file_or_a_note(client, user):
+    owner, _ = user
+    cid = new_case(client, owner, "فصلتني الشركة بدون سبب وما صرفوا راتبي")
+    aid = client.post(f"/api/cases/{cid}/analyze", headers=owner).json()["analysis_id"]
+    other, uid = make_user(client)
+    with tx() as c:
+        c.execute("UPDATE users SET role='lawyer' WHERE id=?", (uid,))  # له صلاحية الملاحظات، وليست القضية له
+    assert client.post(f"/api/cases/{cid}/files", files={"file": ("n.txt", b"x", "text/plain")}, headers=other).status_code == 404
+    assert client.post(f"/api/analyses/{aid}/notes", json={"notes": "ملاحظة من غير صاحب القضية"}, headers=other).status_code == 404
