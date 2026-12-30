@@ -782,7 +782,7 @@ async function pagePlans() {
     const lim = (v) => (v === null || v === undefined ? "غير محدود" : v);
     render(h("h1", {}, "الاشتراكات والفواتير"),
       h("div", { class: "notice" }, ps.some((p) => p.price_sar_monthly != null) ? "الدفع الإلكتروني غير مفعّل بعد. للاشتراك أو تغيير الباقة " : "الأسعار لم تُحدد بعد، والدفع الإلكتروني غير مفعّل. للاستفسار ", supportLink("راسل الدعم"), "."),
-      h("div", { class: "grid" }, ps.map((p) => h("div", { class: "card" }, h("h3", {}, p.name_ar), h("p", { class: "question" }, p.price_sar_monthly != null ? `${p.price_sar_monthly} ريال شهرياً` : "السعر يحدد لاحقاً"),
+      h("div", { class: "grid" }, ps.map((p) => h("div", { class: "card" }, h("h2", {}, p.name_ar), h("p", { class: "question" }, p.price_sar_monthly != null ? `${p.price_sar_monthly} ريال شهرياً` : "السعر يحدد لاحقاً"),
         h("ul", { class: "small" }, h("li", {}, "التحليلات الشهرية: ", lim(p.monthly_analyses)), h("li", {}, "عمليات البحث: ", lim(p.monthly_searches)), h("li", {}, "رفع المستندات: ", lim(p.max_uploads)),
           p.can_compare ? h("li", {}, "مقارنة الوثائق والأحكام") : null, p.multi_user ? h("li", {}, "حسابات متعددة وصلاحيات") : null, p.private_library ? h("li", {}, "مكتبة داخلية خاصة") : null),
         state.me && state.me.user.plan_code === p.code ? h("span", { class: "badge ok" }, "باقتك الحالية") : null))));

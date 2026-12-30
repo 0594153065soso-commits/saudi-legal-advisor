@@ -13,6 +13,7 @@ docker run -d -p 8000:8000 -v /srv/legal-data:/data --env-file .env.production l
 ## المهام المجدولة
 - يومياً: `python scripts/purge_expired_files.py`
 - يومياً: `python scripts/backup.py /srv/backups` ثم نسخ الملف إلى تخزين خارجي مشفر.
+- يومياً: `python scripts/collect.py recheck-held`، ثم إعادة تشغيل الخادم إن أدخل نصاً.
 
 ## النسخ الاحتياطي
 `scripts/backup.py` يأخذ نسخة متسقة من SQLite أثناء التشغيل (`sqlite3.backup`) ويفحص سلامتها، ثم يحزمها مع مجلد الملفات المشفرة في `backup-<timestamp>.tar.gz`.

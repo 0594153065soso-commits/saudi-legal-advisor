@@ -104,9 +104,8 @@ def backup() -> Path:
     """نسخة كاملة من قاعدة البيانات بجانبها قبل أي كتابة. لا تحل محل نسخة موجودة."""
     db = Path(settings.db_path)
     stamp = library.now_iso().replace(":", "").replace("-", "")[:15]
-    path = db.with_name(f"{db.stem}-before-adoption-{stamp}.db")
-    if path.exists():
-        raise FileExistsError(path)
+    names = (db.with_name(f"{db.stem}-before-adoption-{stamp}{n}.db") for n in ("", *(f"-{i}" for i in range(2, 100))))
+    path = next(p for p in names if not p.exists())
     target = sqlite3.connect(path)
     try:
         get_conn().backup(target)

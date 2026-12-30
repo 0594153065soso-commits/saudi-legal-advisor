@@ -148,3 +148,9 @@ def test_swaps_take_effect_only_when_approved():
     assert not out and not starts and not warned
     legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [s]}, out, starts, warned)
     assert out == {"old": "2027-01-02"} and starts == {"new": ("2027-01-02", "دليل")} and warned == {"new"}
+
+
+def test_two_backups_in_one_second_keep_both(client, monkeypatch):
+    monkeypatch.setattr(adoption.library, "now_iso", lambda: "2026-01-02T03:04:05Z")
+    a, b = adoption.backup(), adoption.backup()
+    assert a != b and a.is_file() and b.is_file()

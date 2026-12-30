@@ -37,6 +37,10 @@ python scripts/migrate.py down 004_library_governance --i-have-a-backup   # آخ
 ## 4. الإنتاج (بعد موافقتك فقط)
 متغيرات إلزامية: `APP_ENV=production`، `JWT_SECRET` (32+ حرفاً)، `FILE_ENCRYPTION_KEY` (Fernet)، `SEED_DEMO_DATA=false`. في الإنتاج يُفرض تلقائياً: الوضع الصارم للمصادر، وMFA لحسابات الإدارة، ومنع البيانات التجريبية.
 
+قبل الفتح للجمهور: `OPERATOR_NAME` و`SUPPORT_EMAIL`. خلف وكيل عكسي: `FORWARDED_ALLOW_IPS` بعنوان الوكيل وحده. شغّل عملية واحدة (`--workers 1`)، فالفهرس في الذاكرة والقاعدة SQLite. القرص مشفر، لأن وصف القضايا محفوظ في القاعدة نصاً. الموانع الباقية تظهر في `launch_blockers`.
+
+مهام يومية: `scripts/backup.py` و`scripts/purge_expired_files.py` و`scripts/collect.py recheck-held` (يُدخل ما بدأ العمل به، ثم أعد تشغيل الخادم).
+
 اختياري: `LLM_PROVIDER=anthropic` و`ANTHROPIC_API_KEY` في مخزن أسرار الخادم، لا في المستودع ولا في الواجهة. ثم تحقق من `GET /api/admin/readiness`.
 
 ### نموذج المعنى المحلي (اختياري ومجاني)
