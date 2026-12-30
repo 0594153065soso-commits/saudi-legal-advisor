@@ -41,28 +41,33 @@ class ProcedureIn(BaseModel):
     answers: dict[str, str] = Field(default_factory=dict, max_length=10)
 
 
-def _procedure(case: dict, answers: dict) -> dict:
-    # من بدأ الإجابة اختار المطالبة المالية ولو لم يفهمها النص
-    return services_route.ask(case["description"], answers, "money_claim" if answers else None)
-
-
 @router.get("/cases/{case_id}/procedure")
 def case_procedure(case_id: int, user=Depends(current_user)):
     case = own_case(case_id, user)
     row = q1("SELECT answers_json FROM case_procedures WHERE case_id=?", (case_id,))
-    return _procedure(case, json.loads(row["answers_json"]) if row else {})
+    answers = json.loads(row["answers_json"]) if row else {}
+    return services_route.ask(case["description"], answers, "money_claim" if answers else None)
 
 
 @router.put("/cases/{case_id}/procedure")
 def save_procedure(case_id: int, body: ProcedureIn, user=Depends(current_user)):
-    case = own_case(case_id, user)
+    own_case(case_id, user)
     answers = services_route.clean(body.answers)
     if answers != body.answers:
         raise HTTPException(400, "إجابة غير معروفة أو بغير ترتيب الأسئلة")
     with tx() as c:
         c.execute("""INSERT INTO case_procedures(case_id, answers_json) VALUES (?,?)
                      ON CONFLICT(case_id) DO UPDATE SET answers_json=excluded.answers_json, updated_at=datetime('now')""", (case_id, json.dumps(answers)))
-    return _procedure(case, answers)
+    return services_route.ask("", answers, "money_claim")  # من يجيب اختار المطالبة المالية ولو لم يفهمها النص
+
+
+@router.get("/admin/services/{code}", dependencies=[Depends(require("sources.manage"))])
+def service_for_staff(code: str):
+    """الخدمة كاملة ولو سُجل تغيّرها، ليقارنها الموظف بالصفحة الرسمية."""
+    s = services_guide.detail(code, staff=True)
+    if not s:
+        raise HTTPException(404, "الخدمة غير موجودة في الدليل")
+    return s
 
 
 class CheckIn(BaseModel):
@@ -75,6 +80,7 @@ def check(code: str, body: CheckIn, user=Depends(require("sources.manage"))):
     """يسجل نتيجة مراجعة الخدمة على مصدرها اليوم. لا يعدل خطواتها."""
     if not q1("SELECT 1 FROM services WHERE code=?", (code,)):
         raise HTTPException(404, "الخدمة غير موجودة في الدليل")
-    out = services_guide.record_check(code, body.status, arabic.mask_pii(body.note), user["id"])
-    audit(user["id"], "service.check", f"service:{code}", f"{body.status}: {body.note}")
+    note = arabic.mask_pii(body.note)
+    out = services_guide.record_check(code, body.status, note, user["id"])
+    audit(user["id"], "service.check", f"service:{code}", f"{body.status}: {note}")
     return out

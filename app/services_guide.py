@@ -32,6 +32,36 @@ def _flat(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# عناوين صفحة الخدمة. الرسم والمدة والقناة لا تُقبل إلا من تحت عنوانها
+SECTIONS = {"fee": "رسوم الخدمة", "duration": "مدة تنفيذ الخدمة", "channel": "قنوات تقديم الخدمة"}
+COMPLETE = ("شروط الخدمة", "المستندات المطلوبة", "يجب أن تعرف", "قنوات تقديم الخدمة")
+HEADINGS = {*SECTIONS.values(), *COMPLETE, "الخطوات"}
+FIGURE = "كما هو موضح في الشكل التالي"  # إشارة إلى صورة لا نعرضها
+
+
+def _lines(text: str) -> list[str]:
+    return [ln for x in text.splitlines() if (ln := _flat(x).removesuffix(FIGURE).strip())]
+
+
+def _section(lines: list[str], heading: str) -> list[str]:
+    if heading not in lines:
+        return []
+    rest = lines[lines.index(heading) + 1:]
+    body = rest[:next((n for n, x in enumerate(rest) if x in HEADINGS), len(rest))]
+    return body[:1] if heading in (SECTIONS["fee"], SECTIONS["duration"]) else body
+
+
+def _find(item: dict, lines: list[str]) -> int:
+    """موضع البند: أسطر كاملة متتالية، أو مقتطف بكلمات كاملة من سطر واحد إن صرّح الملف بذلك. و-1 إن لم يوجد."""
+    want = _lines(item["text"])
+    if not want:
+        return -1
+    if item.get("excerpt"):
+        cut = re.compile(rf"(?<!\w){re.escape(' '.join(want))}(?!\w)")
+        return next((n for n, x in enumerate(lines) if cut.search(x)), -1)
+    return next((n for n in range(len(lines)) if lines[n:n + len(want)] == want), -1)
+
+
 def _page(evidence: str, page: int) -> str:
     m = re.search(rf"\[صفحة {page}\]\n(.*?)(?=\n\[صفحة |\Z)", evidence, re.S)
     return m[1] if m else ""
@@ -61,6 +91,7 @@ def problems(service: dict, evidence: dict[str, str]) -> list[str]:
     if not any(i["kind"] == "step" for i in service["items"]):
         out.append("لا خطوات")
     last: dict[str, tuple[int, int]] = {}
+    used: dict[str, set] = {}
     for n, i in enumerate(service["items"], 1):
         where, src = f"البند {n}", sources.get(i.get("source"))
         if i["kind"] not in KINDS:
@@ -74,14 +105,28 @@ def problems(service: dict, evidence: dict[str, str]) -> list[str]:
                 out.append(f"{where}: بلا رقم صفحة")
                 continue
             text = _page(text, i["page"])
-        at = _flat(text).find(_flat(i["text"])) if i["text"].strip() else -1
-        if at < 0:
-            out.append(f"{where}: النص غير موجود في مصدره")
-        elif i["kind"] == "step":
-            spot = (i.get("page") or 0, at)
-            if spot <= last.get(src["key"], (-1, -1)):
-                out.append(f"{where}: الخطوة بغير ترتيب المصدر")
-            last[src["key"]] = spot
+        lines = _lines(text)
+        at = _find(i, lines)
+        if i["kind"] in SECTIONS and i["text"].strip() and (i.get("excerpt") or _find(i, _section(lines, SECTIONS[i["kind"]])) < 0):
+            out.append(f"{where}: النص {'غير موجود في مصدره' if at < 0 else 'ليس تحت عنوانه في المصدر'}")
+        elif at < 0:
+            part = _flat(i["text"]) and any(_flat(i["text"]) in x for x in lines) and not i.get("excerpt")
+            out.append(f"{where}: " + ("النص جزء من سطر في المصدر ولم يُصرَّح بأنه مقتطف" if part else "النص غير موجود في مصدره"))
+        else:
+            used.setdefault(src["key"], set()).update((i.get("page"), x) for x in ([lines[at]] if i.get("excerpt") else _lines(i["text"])))
+            if i["kind"] == "step":
+                spot = (i.get("page") or 0, at)
+                if spot <= last.get(src["key"], (-1, -1)):
+                    out.append(f"{where}: الخطوة بغير ترتيب المصدر")
+                last[src["key"]] = spot
+    # ما في الدليل الرسمي وشروط الصفحة يُنقل كله، فإسقاط خطوة خطأ كاختراعها
+    for key, src in sources.items():
+        text = evidence.get(key, "")
+        if src["kind"] == "guide":
+            need = {(int(p), x) for p in re.findall(r"\[صفحة (\d+)\]", text) for x in _lines(_page(text, int(p)))}
+        else:
+            need = {(None, x) for h in COMPLETE for x in _section(_lines(text), h)}
+        out += [f"{key}: سطر رسمي لم يُنقل: {x[:60]}" for _, x in sorted(need - used.get(key, set()), key=lambda t: (t[0] or 0, t[1]))]
     return out
 
 
@@ -157,7 +202,8 @@ def listing() -> list[dict]:
     return [{**r, "freshness": freshness(r["code"])} for r in rows(q("SELECT code, title, authority, platform, service_url FROM services ORDER BY title"))]
 
 
-def detail(code: str) -> dict | None:
+def detail(code: str, staff: bool = False) -> dict | None:
+    """staff: الموظف يرى الخطوات القديمة ولو تغيّرت الخدمة، ليقارنها بالصفحة الرسمية."""
     s = q1("SELECT code, title, authority, platform, service_url, notes_json FROM services WHERE code=?", (code,))
     if not s:
         return None
@@ -172,7 +218,8 @@ def detail(code: str) -> dict | None:
         i["source_title"] = src["title"]
         i["source_url"] = src["url"] + (f"#page={i['page']}" if i["page"] else "")
         items[i.pop("kind")].append(i)
-    if out["freshness"]["state"] == "changed":  # لا نعرض ما نعلم أنه تغيّر
+    if out["freshness"]["state"] == "changed" and not staff:  # لا نعرض ما نعلم أنه تغيّر
+        out["notes"] = []
         items = {k: (v if k in ("about", "basis") else []) for k, v in items.items()}
     out["items"] = items
     return out

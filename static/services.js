@@ -19,7 +19,7 @@ function stepsView(steps) {
     stages[stages.length - 1].steps.push(s);
   }
   return stages.map((g) => h("div", { class: "stage" }, h("h4", {}, g.name),
-    h("ol", { class: "svc-steps", style: `--from:${g.steps[0].position - 1}` }, g.steps.map((s) => h("li", {}, s.text, h("div", {}, sourceLink(s)))))));
+    h("ol", { class: "svc-steps", style: `--from:${g.steps[0].position - 1}` }, g.steps.map((s) => h("li", {}, s.text.split("\n").map((x, n) => (n ? h("div", {}, x) : x)), h("div", {}, sourceLink(s)))))));
 }
 
 function serviceView(s) {
@@ -55,7 +55,7 @@ function resultView(r) {
   return [
     h("div", { class: "notice" }, h("p", { class: "question" }, r.title), r.court ? h("p", {}, "الجهة: ", h("strong", {}, r.court)) : null),
     law ? h("section", { class: "section" }, h("h3", {}, "الإجراء النظامي"), h("p", { class: "small muted" }, "ما تقوله الأنظمة عن مسارك. افتح السند لترى نص المادة."),
-      r.points.map((p) => h("div", { class: "point" }, h("p", {}, p.text), h("details", {}, h("summary", { class: "small" }, "السند النظامي"), p.refs.map(lawRef))))) : null,
+      r.points.map((p) => h("div", { class: "point" }, h("p", {}, p.text, [...new Set(p.refs.map((x) => x.warning).filter(Boolean))].map((w) => [" ", h("span", { class: "badge warn" }, w)])), h("details", {}, h("summary", { class: "small" }, "السند النظامي"), p.refs.map(lawRef))))) : null,
     r.gaps.length ? h("div", { class: "notice warn" }, h("strong", {}, "ما لا نؤكده"), h("ul", {}, r.gaps.map((g) => h("li", {}, g)))) : null,
     r.service ? h("section", { class: "section" }, h("h3", {}, "طريقة التقديم الإلكتروني"), serviceView(r.service)) : null,
   ];
@@ -83,8 +83,7 @@ function procedureView(box, d, submit) {
 }
 
 async function startMoney(box, submit) {
-  const d = await api("/services/ask", { body: { topic: "money_claim" } });
-  procedureView(box, d, submit);
+  try { procedureView(box, await api("/services/ask", { body: { topic: "money_claim" } }), submit); } catch (ex) { box.append(errorBox(ex)); }
 }
 
 function procedureCard(caseId) {
@@ -98,7 +97,8 @@ function procedureCard(caseId) {
 async function pageServices(code) {
   render(loading());
   if (code) {
-    const s = await api(`/services/${encodeURIComponent(code)}`);
+    // الموظف يرى الخطوات القديمة ولو تغيّرت الخدمة، ليقارنها بالصفحة الرسمية
+    const s = await api(`${can("sources.manage") ? "/admin" : ""}/services/${encodeURIComponent(code)}`);
     const note = h("input", { type: "text", id: "chk-note", maxlength: 300, placeholder: "ماذا وجدت في صفحة الخدمة؟" });
     const mark = (status) => async () => {
       try { await api(`/admin/services/${s.code}/check`, { body: { status, note: note.value } }); toast("سُجلت نتيجة التحقق"); pageServices(code); } catch (ex) { toast(ex.message); }

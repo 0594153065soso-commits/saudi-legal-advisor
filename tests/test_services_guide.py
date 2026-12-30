@@ -80,6 +80,8 @@ def test_enforcement_steps_follow_login_then_the_six_screens_then_submit(client)
     steps = s["items"]["step"]
     assert [k for k, _ in itertools.groupby(x["stage"] for x in steps)] == ["الدخول إلى الخدمة", "1. نوع الطلب", "2. طالب التنفيذ", "3. المنفذ ضده", "4. مضمون الطلب", "5. مراجعة الطلب", "6. تأكيد الطلب"]
     assert [x["position"] for x in steps] == list(range(1, len(steps) + 1))
+    assert len(steps) == 36  # الدليل 38 خطوة، آخر اثنتين منها للمتابعة بعد التقديم
+    assert [a["page"] for a in s["items"]["after"] if a["page"]] == [21, 21]
     assert "تسجيل الدخول" in steps[0]["text"] and "حفظ وإرسال" in steps[-2]["text"] and "رقم الطلب" in steps[-1]["text"]
 
 
@@ -105,6 +107,13 @@ def _broken(change):
     (lambda s: s["items"].append({"kind": "duration", "text": "7 أيام", "source": "page"}), "غير موجود في مصدره"),
     (lambda s: s["items"].append({"kind": "condition", "text": "العنوان الوطني.", "source": None}), "بلا مصدر"),
     (lambda s: s["items"].append({"kind": "condition", "text": " ", "source": "page"}), "غير موجود في مصدره"),
+    (lambda s: s["items"].append({"kind": "fee", "text": "5 أيام", "source": "page"}), "ليس تحت عنوانه"),
+    (lambda s: s["items"].append({"kind": "duration", "text": "منصة ناجز", "source": "page"}), "ليس تحت عنوانه"),
+    (lambda s: s["items"].append({"kind": "condition", "text": "هوية المدعي", "source": "page"}), "جزء من سطر"),
+    (lambda s: s["items"].append({"kind": "fee", "text": "مجاني", "source": "page", "excerpt": True}), "غير موجود في مصدره"),
+    (lambda s: s["items"].append({"kind": "condition", "text": "ية المدعي والمد", "source": "page", "excerpt": True}), "غير موجود في مصدره"),
+    (lambda s: s["items"].pop(6), "لم يُنقل"),
+    (lambda s: s["items"].pop(next(n for n, i in enumerate(s["items"]) if i["text"] == "العنوان الوطني.")), "لم يُنقل"),
     (lambda s: s["items"].insert(1, s["items"].pop(5)), "بغير ترتيب المصدر"),
     (lambda s: s["items"][1].update(page=7), "غير موجود في مصدره"),
     (lambda s: s["items"][1].pop("page"), "بلا رقم صفحة"),
@@ -114,6 +123,16 @@ def _broken(change):
 ])
 def test_invented_or_misordered_content_is_refused(change, reason):
     assert any(reason in p for p in _broken(change))
+
+
+def test_staff_note_is_masked_everywhere(client):
+    h = admin_headers(client)
+    try:
+        client.post("/api/admin/services/lawsuit/check", json={"status": "verified", "note": "جوال المراجع 0501234567"}, headers=h)
+        assert "0501234567" not in "\n".join(db.get_conn().iterdump())
+    finally:
+        with db.tx() as c:
+            c.execute("DELETE FROM service_checks WHERE actor_id IS NOT NULL")
 
 
 def test_bad_service_is_left_out_without_stopping_the_platform(client, tmp_path):
@@ -153,6 +172,10 @@ def test_staff_record_a_check_and_a_changed_service_hides_its_old_steps(client, 
         assert not d["freshness"]["current"] and d["items"]["step"]
         client.post(url, json={"status": "changed", "note": "تغير اسم الباقة"}, headers=h)
         d = client.get("/api/services/lawsuit").json()
+        assert d["notes"] == []
+        full = client.get("/api/admin/services/lawsuit", headers=h).json()
+        assert len(full["items"]["step"]) == 12 and full["freshness"]["state"] == "changed"
+        assert client.get("/api/admin/services/lawsuit", headers=user[0]).status_code == 403
         assert d["items"]["step"] == [] and d["items"]["fee"] == [] and d["service_url"].startswith("https://najiz.sa/")
         guide.load()  # إعادة التشغيل لا تمحو ما سجله الموظف
         assert guide.freshness("lawsuit")["state"] == "changed"
@@ -182,7 +205,7 @@ def decide(*codes):
 
 @pytest.mark.parametrize("codes, outcome, court, service", [
     (("judgment", "yes", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
-    (("cheque", "yes", "company"), "enforcement", "محكمة التنفيذ", "enforcement"),
+    (("cheque", "company"), "enforcement", "محكمة التنفيذ", "enforcement"),
     (("note_registered", "unknown", "unknown"), "enforcement", "محكمة التنفيذ", "enforcement"),
     (("note_old", "yes", "person"), "enforcement", "محكمة التنفيذ", "enforcement"),
     (("note_new", "yes", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
@@ -198,10 +221,12 @@ def decide(*codes):
     (("ordinary", "yes", "company", "bank"), "outside", None, None),
     (("ordinary", "yes", "person", "rent"), "outside", "المحكمة العامة عند رفع دعوى", None),
     (("ordinary", "no"), "not_due", None, None),
-    (("cheque", "no"), "not_due", None, None),
-    (("cheque", "old"), "blocked", None, None),
+    (("notarized", "no"), "not_due", None, None),
+    (("judgment", "old"), "blocked", None, None),
     (("ordinary", "old", "person", "personal"), "lawsuit", "المحكمة العامة", "lawsuit"),
-    (("judgment", "yes", "government"), "outside", "المحكمة الإدارية (ديوان المظالم) إن كان المبلغ عن عقد مع الجهة", None),
+    (("judgment", "yes", "government"), "outside", "محكمة التنفيذ الإدارية", None),
+    (("cheque", "government"), "outside", "محكمة التنفيذ الإدارية", None),
+    (("ordinary", "yes", "government"), "outside", "المحكمة الإدارية (ديوان المظالم) إن كان المبلغ عن عقد مع الجهة", None),
     (("unknown",), "undetermined", None, None),
 ])
 def test_money_claims_do_not_all_take_the_same_path(laws, codes, outcome, court, service):
@@ -221,12 +246,12 @@ def test_no_route_without_its_legal_basis(laws):
     title, (doc, version) = route.ENF, laws[route.ENF]
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='repealed' WHERE id=?", (doc,))
-    r = decide("cheque", "yes", "person")
+    r = decide("cheque", "person")
     assert r["outcome"] == "unverified_basis" and r["service"] is None and r["court"] is None and r["points"] == []
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='in_force' WHERE id=?", (doc,))
         c.execute("UPDATE articles SET text='نص آخر' WHERE version_id=? AND article_no=18", (version,))
-    r = decide("cheque", "yes", "person")
+    r = decide("cheque", "person")
     assert r["outcome"] == "enforcement" and any("سقطت" in g for g in r["gaps"])
     assert not any("بدأت إجراءات التنفيذ الجبري" in p["text"] for p in r["points"])
 
@@ -234,7 +259,7 @@ def test_no_route_without_its_legal_basis(laws):
 def test_unsettled_law_is_shown_with_a_warning(laws):
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='unverified' WHERE id=?", (laws[route.ENF_REG][0],))
-    ref = next(p for p in decide("cheque", "yes", "company")["points"] if "أخطرها" in p["text"])["refs"][0]
+    ref = next(p for p in decide("cheque", "company")["points"] if "أخطرها" in p["text"])["refs"][0]
     assert "غير" in ref["warning"] or "لم" in ref["warning"]
 
 
@@ -248,7 +273,7 @@ def test_old_paper_note_exception_ends(laws, on):
 
 
 def test_service_fee_is_not_confused_with_judicial_costs(laws):
-    for r in (decide("cheque", "yes", "person"), decide("ordinary", "yes", "person", "personal")):
+    for r in (decide("cheque", "person"), decide("ordinary", "yes", "person", "personal")):
         assert [f["text"] for f in r["service"]["items"]["fee"]] == ["مجانية"]
         assert any("التكاليف القضائية شيء آخر" in p["text"] for p in r["points"])
 
@@ -256,15 +281,96 @@ def test_service_fee_is_not_confused_with_judicial_costs(laws):
 @pytest.mark.parametrize("text, topic", [
     ("سلفت صديقي 50 ألف ريال وما رجعها لي", "money_claim"), ("عندي شيك بدون رصيد", "money_claim"), ("ورّدت بضاعة وما سددوا الفاتورة", "money_claim"),
     ("لا أعرف كيفية التقديم على الدعوة", "lawsuit"), ("أبغى أرفع دعوى", "lawsuit"), ("كيف أقدم طلب تنفيذ حكم حضانة", "enforcement"),
+    # صاحب الحق بكلامه
+    ("لي عند واحد 20 ألف ومارجعها", "money_claim"), ("خويي متسلف مني وما يرد علي", "money_claim"), ("أعطيته 5000 ريال وما رجعهم", "money_claim"),
+    ("أطلب شخص 30 ألف ريال", "money_claim"), ("لي بذمته 10 آلاف", "money_claim"), ("باقي لي عنده 7 آلاف", "money_claim"), ("الشركة مديونة لي", "money_claim"),
+    ("كيف أحصل ديوني", "money_claim"), ("زبون ما دفع لي", "money_claim"), ("العميل رافض يدفع", "money_claim"), ("المستأجر ما دفع الإيجار", "money_claim"),
+    ("سلفت زوجتي مبلغ قبل الطلاق", "money_claim"), ("اتفقنا على مبلغ 9000 وما سدد", "money_claim"), ("عندي سند لأمر لم يُسدد", "money_claim"),
+    ("واحد ماكل علي 15 ألف", "money_claim"), ("بعت سيارتي بالتقسيط والمشتري وقف السداد", "money_claim"), ("المقاول استلم الدفعة وما كمل وابي فلوسي", "money_claim"),
+    ("شريكي ما عطاني نصيبي من الأرباح", "money_claim"), ("الشركة ما صرفت رواتبي ثلاث شهور", "money_claim"), ("سويت شغل لعميل وما حول لي المبلغ", "money_claim"),
+    ("نسيبي عليه لي 60 ألف من سنتين", "money_claim"), ("مديري مطنش مستحقاتي بعد ما استقلت", "money_claim"), ("عطيت واحد عربون وكنسل وما رجع العربون", "money_claim"),
+    ("المستأجر عليه ثلاث دفعات متأخرة", "money_claim"), ("كيف أقدم على التنفيذ بصك حكم", "enforcement"),
+    ("عندي حكم نهائي وأبي أنفذه", "enforcement"), ("جاني بلاغ من محكمة التنفيذ أسدد خلال خمس أيام", None), ("محكمة التنفيذ حجزت على حسابي", None),
+    ("وش عقوبة الشيك بدون رصيد", None), ("أبغى أشتكي على مطعم", None),
+    # المطلوب منه المبلغ، أو من ضده إجراء قائم: لا نعطيه خطوات من يطالب
+    ("علي ديون وابي اعسار", None), ("البنك رفع علي قضية قرض", None), ("واحد يطالبني بمبلغ مو صحيح", None), ("صاحبي يطالبني بدين سددته", None),
+    ("وقعت سند لأمر وأنا مجبر", None), ("كيف أوقف طلب تنفيذ ضدي", None), ("رفعوا علي طلب تنفيذ", None), ("وقفوا خدماتي بسبب طلب تنفيذ", None),
+    ("رفعوا علي دعوى وش أسوي", None), ("كيف ألغي دعوى", None), ("كيف أعترض على حكم في قضية", None),
+    # كلمات متشابهة في موضوع آخر
+    ("أبغى قرض عقاري", None), ("كم مبلغ غرامة قطع الإشارة", None), ("أبغى أدفع فاتورة الكهرباء", None), ("الدين الإسلامي وش يقول", None),
+    ("حكم الدين في الربا", None), ("كم رواتب العسكريين", None), ("اللجنة المالية في الشركة", None), ("بطاقة دعوة زواج", None), ("الدعوة إلى الله", None),
     ("أبغى أجدد رخصة القيادة", None), ("نصب علي واحد وأخذ فلوسي", None), ("المؤجر يبي يطلعني من الشقة", None), ("", None),
 ])
 def test_understands_the_request_or_says_it_has_no_guide(client, laws, text, topic):
     r = client.post("/api/services/ask", json={"text": text}).json()
     assert r["topic"] == topic
     if topic is None:
-        assert r["message"] == route.NO_GUIDE and r["result"] is None and r["question"] is None
+        assert r["message"] in (route.NO_GUIDE, route.DEBTOR_SIDE) and r["result"] is None and r["question"] is None
     elif topic == "lawsuit":
         assert r["result"]["service"]["code"] == "lawsuit" and r["result"]["court"] is None
+
+
+def test_debtor_is_told_the_guide_is_for_claimants(client):
+    assert client.post("/api/services/ask", json={"text": "واحد يطالبني بمبلغ مو صحيح"}).json()["message"] == route.DEBTOR_SIDE
+    assert client.post("/api/services/ask", json={"text": "أبغى قرض عقاري"}).json()["message"] == route.NO_GUIDE
+
+
+def said(r):
+    return " ".join([p["text"] for p in r["points"]] + r["gaps"])
+
+
+def test_cheque_is_payable_on_sight_and_its_short_limits_are_shown(laws):
+    assert route.path({"instrument": "cheque"}) == ["instrument", "debtor"]
+    r = decide("cheque", "person")
+    labels = {(x["title"], x["label"]) for p in r["points"] for x in p["refs"]}
+    assert {(route.PAPERS, f"المادة ({n})") for n in (102, 103, 116)} <= labels
+    assert "6 أشهر" in said(r) and "10 سنوات" in said(r) and any("المدد" in g for g in r["gaps"])
+
+
+def test_three_year_limit_is_shown_for_every_note(laws):
+    for codes in (("note_registered", "yes", "person"), ("note_old", "yes", "person"), ("note_new", "yes", "person", "personal")):
+        assert "3 سنوات" in said(decide(*codes)), codes
+    assert "3 سنوات" not in said(decide("judgment", "yes", "person"))
+
+
+def test_unknown_amount_explains_the_500k_line(laws):
+    r = decide("ordinary", "yes", "company", "vs_trader", "unknown")
+    assert r["court"] is None and "500 ألف" in said(r) and "بين تاجرين" not in said(r)
+
+
+def test_old_commercial_claim_is_not_measured_by_the_civil_ten_years(laws):
+    r = decide("ordinary", "old", "company", "traders")
+    assert not any(x["title"] == route.CIVIL for p in r["points"] for x in p["refs"])
+    assert any("5 سنوات" in g for g in r["gaps"])
+
+
+def test_missing_service_is_said_not_hidden(laws):
+    with db.tx() as c:
+        c.execute("DELETE FROM services WHERE code='lawsuit'")
+    try:
+        r = decide("ordinary", "yes", "person", "personal")
+        assert r["service"] is None and any("خطوات التقديم غير متاحة" in g for g in r["gaps"])
+    finally:
+        guide.load()
+
+
+def test_changing_the_first_answer_keeps_the_questions_open(client, laws):
+    a, _ = make_user(client, plan="pro")
+    cid = new_case(client, a, "وصف لا يذكر نوع المطالبة ولا ما الذي أريد إنجازه بالضبط هنا")
+    url = f"/api/cases/{cid}/procedure"
+    assert client.get(url, headers=a).json()["topic"] is None
+    client.put(url, json={"answers": {"instrument": "judgment"}}, headers=a)
+    r = client.put(url, json={"answers": {}}, headers=a).json()
+    assert r["topic"] == "money_claim" and r["question"]["key"] == "instrument"
+
+
+def test_saved_procedure_answers_are_readable_for_the_data_export(client):
+    a, _ = make_user(client, plan="pro")
+    cid = new_case(client, a, "سلفت شخصاً خمسين ألف ريال قبل سنة ولم يرجعها حتى الآن")
+    assert route.saved_answers(cid) == []
+    client.put(f"/api/cases/{cid}/procedure", json={"answers": {"instrument": "ordinary", "due": "yes"}}, headers=a)
+    assert route.saved_answers(cid) == [{"question": "ما الذي يثبت المبلغ لديك؟", "answer": "عقد عادي أو فاتورة أو تحويل بنكي أو رسائل"},
+                                        {"question": "هل حلّ موعد السداد؟", "answer": "نعم، ولم تمض عليه 10 سنوات"}]
 
 
 def test_answers_out_of_order_or_unknown_are_ignored():
