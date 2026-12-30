@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 ROOT = Path(__file__).resolve().parent.parent
 try:
     from app import config  # noqa: E402, F401  يقرأ ملف .env نفسه الذي يقرؤه الخادم
-except RuntimeError:  # مفاتيح الإنتاج ناقصة: لا حاجة للنسخة بها
+except Exception:  # noqa: BLE001  حزم التطبيق غير مثبتة أو إعداد خاطئ: لا حاجة للنسخة بها، وملف .env قُرئ قبلها
     pass
 
 

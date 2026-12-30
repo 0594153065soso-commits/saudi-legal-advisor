@@ -46,7 +46,8 @@ def test_another_user_cannot_reach_a_case_or_its_report(client, user):
     aid = client.post(f"/api/cases/{cid}/analyze", headers=owner).json()["analysis_id"]
     other, _ = make_user(client)
     bodies = {"/api/cases/{case_id}/answers": {"key": "when", "answer": "أمس"}, "/api/cases/{case_id}/role": {"role": "worker"},
-              "/api/cases/{case_id}/consent": {"external_ai": True}, "/api/analyses/{aid}/citation-reports": {"article_id": 1, "reason": "سبب كاف للبلاغ"}}
+              "/api/cases/{case_id}/consent": {"external_ai": True}, "/api/analyses/{aid}/citation-reports": {"article_id": 1, "reason": "سبب كاف للبلاغ"},
+              "/api/cases/{case_id}/procedure": {"answers": {}}}
     tried = 0
     for m, p in routes():
         if not re.match(r"^/api/(cases/\{case_id\}|analyses/\{aid\})", p) or p.endswith(("/files", "/notes")):

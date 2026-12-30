@@ -42,13 +42,20 @@ def test_a_locked_database_does_not_freeze_the_server_while_logging_an_error(cli
     "استلفت مبلغ وما سددت للبنك ورفعوا علي قضية",
     "استلفت من الاهلي قرض شخصي",
     "سلفة نقدية من بطاقتي البنكية",
+    "الشهر الجاري خصموا سلفة مع رسوم بنكية وفايدة قرض",
 ])
 def test_a_lender_in_any_form_keeps_banking(client, text):
     assert "banking" in codes(text)
 
 
 def test_a_lender_named_only_by_its_name_is_still_a_lender():
-    assert "banking" not in analysis._personal_debt_excludes(arabic.normalize("كفلت زميلي في سلفة من الراجحي"))
+    for text in ("كفلت زميلي في سلفة من الراجحي", "زوجي استلف باسمي قرض من ساب", "قريبي استلف من شركة تقسيط باسمي قرض",
+                 "سلفة على الراتب والحساب الجاري في ساب", "سلفة على الحساب الجاري"):
+        assert "banking" not in analysis._personal_debt_excludes(arabic.normalize(text)), text
+
+
+def test_a_shared_venture_is_not_a_plain_loan():
+    assert "commerce" not in analysis._personal_debt_excludes(arabic.normalize("سلفت صديقي راس مال لمشروع بنسبة من الارباح والمضاربة"))
 
 
 @pytest.mark.parametrize("text", ["سلفت شريكي في المحل مبلغ لشراء بضاعة", "دفعت ثمن البضاعة مقدما سلفا لصاحب المصنع", "سلفت صديقي فاتورة للمورد"])
@@ -62,15 +69,21 @@ def test_other_words_for_a_personal_loan(client, text):
 
 
 # ---------- إخفاء الجوال
-@pytest.mark.parametrize("s", ["سلفته في 10-5-2024 1500 ريال", "وقعت العقد في 05-10-2024 10 شهور", "في 2024-05-10 1200 ريال", "في 05-2024 1500 ريال", "شهر 05 1446 2500 ريال"])
+@pytest.mark.parametrize("s", ["سلفته في 10-5-2024 1500 ريال", "وقعت العقد في 05-10-2024 10 شهور", "في 2024-05-10 1200 ريال", "في 05-2024 1500 ريال", "شهر 05 1446 2500 ريال", "في 05-1398 1500 ريال", "سداد 10-5-2024 10-6-2024",
+                               "في 5-5-2024 1500 ريال", "المبلغ 551234567 ريال"])
 def test_dates_beside_amounts_stay_readable(s):
     assert arabic.mask_pii(s) == s
 
 
-@pytest.mark.parametrize("s", ["055.123.4567", "(055) 1234567", "05 5123 4567", "+966-55-123-4567", "+966 (0)55 123 4567", "0551234567", "٠٥٥ ١٢٣ ٤٥٦٧", "5 0551234567", "0 5 5 1 2 3 4 5 6 7"])
+@pytest.mark.parametrize("s", ["055.123.4567", "(055) 1234567", "05 5123 4567", "+966-55-123-4567", "+966 (0)55 123 4567", "0551234567", "٠٥٥ ١٢٣ ٤٥٦٧", "5 0551234567", "0 5 5 1 2 3 4 5 6 7", "0 55 123 4567", "05 51234567",
+                               "05-51234567", "05 512 34567", "05 51 23 45 67", "+966 5 5123 4567", "0-5-5-1-2-3-4-5-6-7"])
 def test_real_phone_layouts_are_masked(s):
     out = arabic.mask_pii(f"جوالي {s} شكراً")
     assert "[جوال مخفي]" in out and not any(c.isdigit() for c in out.replace("5 [", "["))
+
+
+def test_a_phone_without_its_zero_is_masked_when_named():
+    assert "551234567" not in arabic.mask_pii("رقم جواله 551234567 ولا يرد") and "551234567" not in arabic.mask_pii("واتساب: 55 123 4567")
 
 
 # ---------- التقرير المشترك
@@ -156,6 +169,19 @@ def test_backup_reads_the_same_settings_file_as_the_server(tmp_path):
     r = subprocess.run([sys.executable, str(settings_root / "scripts/backup.py"), str(tmp_path / "out")], env=env, cwd=tmp_path, capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     assert list((tmp_path / "out").glob("backup-*.tar.gz"))
+
+
+def test_backup_needs_neither_the_app_packages_nor_valid_settings(tmp_path):
+    """النسخة الاحتياطية تعمل ببايثون الجهاز وحده، ولا يمنعها إعداد خاطئ."""
+    import os
+    data = tmp_path / "real.db"
+    sqlite3.connect(data).execute("CREATE TABLE t(x)").connection.close()
+    base = {k: v for k, v in os.environ.items() if k != "FILE_ENCRYPTION_KEY"} | {"DATABASE_PATH": str(data), "STORAGE_DIR": str(tmp_path / "files")}
+    for i, (flags, extra) in enumerate([(["-S"], {}), ([], {"MAX_UPLOAD_MB": "كثير"})]):  # -S: بلا الحزم المثبتة
+        out = tmp_path / f"out{i}"
+        r = subprocess.run([sys.executable, *flags, "scripts/backup.py", str(out)], env=base | extra, capture_output=True, text=True, encoding="utf-8")
+        assert r.returncode == 0, r.stderr
+        assert list(out.glob("backup-*.tar.gz"))
 
 
 def test_migrate_script_prints_arabic_on_a_legacy_console(tmp_path):
