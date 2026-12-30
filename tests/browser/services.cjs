@@ -22,7 +22,7 @@ const ok = (cond, what) => { console.log(cond ? "✓" : "✗", what); if (!cond)
     await page.goto(`${base}/#/services`); await page.waitForSelector("#svc-text");
     await ask("أنا كفيل وصاحبي ما سدد القرض"); await page.waitForSelector("#svcq");
     ok((await page.locator("#svcq").innerText()).includes("لك أم عليك"), say("أول سؤال: لمن المبلغ"));
-    await pick("عليّ: يُطلب مني سداده، أو أنا كفيل فيه");
+    await pick("عليّ: يُطلب مني السداد أو التنفيذ، أو أنا كفيل");
     await pick("طلب تنفيذ أو أمر من محكمة التنفيذ");
     await page.locator(".svc-options").getByRole("button", { name: "سددته أو سددت بعضه خارج المحكمة", exact: true }).click();
     ok(await focused("svcr") && await page.locator("#svc-out details.stage").count() > 1 && (await page.locator("#svc-out").innerText()).includes("إثبات السداد"), say("من عليه المبلغ يرى خدمته هو"));

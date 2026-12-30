@@ -337,7 +337,7 @@ def test_a_defendant_never_gets_the_claimants_steps(client, laws, text):
     get = lambda answers: client.post("/api/services/ask", json={"text": text, "topic": "lawsuit", "answers": answers}).json()  # noqa: E731
     first = client.post("/api/services/ask", json={"text": text}).json()
     assert first["result"] is None
-    assert get({})["question"]["key"] == "role" and {o["code"] for o in get({})["question"]["options"]} == {"new", "reply", "unknown"}
+    assert get({})["question"]["key"] == "role" and {o["code"] for o in get({})["question"]["options"]} == {"new", "reply", "follow", "unknown"}
     assert get({"role": "new"})["result"]["service"]["code"] == "lawsuit" and get({"role": "new"})["result"]["court"] is None
     assert get({"role": "reply"})["question"]["key"] == "session"
     r = get({"role": "unknown"})["result"]
@@ -696,3 +696,8 @@ def test_a_new_lawsuit_warns_about_cases_that_do_not_start_there(laws):
 def test_ending_an_enforcement_is_for_the_creditor_only(client):
     r = client.post("/api/services/ask", json={"text": "ابي الغي طلب التنفيذ"}).json()
     assert "لطالب التنفيذ" in " ".join(r["result"]["gaps"])
+
+
+def test_following_an_existing_lawsuit_is_not_a_new_one(client, laws):
+    r = client.post("/api/services/ask", json={"text": "كيف اقدم طلب تأجيل دعوى", "answers": {"role": "follow"}}).json()["result"]
+    assert r["service"] is None and r["gaps"] and [x["code"] for x in r["also"]] == ["memo", "objection"]
