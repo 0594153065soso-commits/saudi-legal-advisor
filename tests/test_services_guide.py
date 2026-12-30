@@ -645,7 +645,8 @@ def test_a_memo_in_an_open_case_is_understood(client, laws, text):
     assert r["topic"] == "lawsuit" and r["question"]["key"] == "role" and r["result"] is None
 
 
-@pytest.mark.parametrize("text", ["كيف استأنف الدراسة", "وش حكم التأخر عن الدوام", "ابي مذكرة رياضيات", "صدر حكم تحكيم وابي اعترض"])
+@pytest.mark.parametrize("text", ["كيف استأنف الدراسة", "وش حكم التأخر عن الدوام", "ابي مذكرة رياضيات", "صدر حكم تحكيم وابي اعترض", "صدر حكم من ديوان المظالم وابي اعترض", "صدر حكم محكمين وابي اعترض",
+                                  "طلع حكم المباراة وابي اعترض", "وصلتني مذكرة القبض من المحكمة", "مذكرة تفاهم بخصوص قضية فلسطين"])
 def test_like_sounding_words_are_not_an_appeal_or_a_memo(client, laws, text):
     r = client.post("/api/services/ask", json={"text": text}).json()
     assert r["question"] is None and r["result"] is None
