@@ -515,6 +515,13 @@ REPLACED_FROM = {
     _BOE + "a122634e-98ea-4e40-b4dd-ab5700c51c7d/1": "2026-09-11",
 }
 
+# بديل كل نص في REPLACED_FROM، والمصدر الرسمي لتاريخ نفاذ البديل
+REPLACED_BY = {
+    _UQN + "23820": (_UQN2 + "4002639", "https://www.hrsd.gov.sa/sites/default/files/2026-12/alqrar-b-d-altsdyr-rqm-118977.pdf"),
+    # المرسوم م/89 يسكت عن الموعد، والمادة 71 من النظام الأساسي للحكم تجعل النظام نافذاً من تاريخ نشره ما لم يُنص على غيره
+    _BOE + "a122634e-98ea-4e40-b4dd-ab5700c51c7d/1": (_UQN2 + "4001803", _BOE + "16b97fcb-4833-4f66-8531-a9a700f161b6/1"),
+}
+
 GAZETTE_START_UNREAD = {
     _UQN + "26765",  # اللائحة التنفيذية لنظام المحاماة
     _UQN + "17181",  # اللائحة التنفيذية لنظام التوثيق
@@ -547,7 +554,7 @@ GAZETTE_START_UNREAD |= {_UQN2 + n for n in (
 GAZETTE_WITH_WARNING |= {_UQN2 + n for n in (
     "4001171", "4000284", "4001278", "4001465", "4002507", "4002590",
     "4001816", "4001819", "4001822", "4001829")}
-GAZETTE_WITH_WARNING |= GAZETTE_START_UNREAD | {_UQN + "27461"}  # نظام نزع الملكية: بدأ العمل به قرابة 2026-01-17
+GAZETTE_WITH_WARNING |= {new for new, _ in REPLACED_BY.values()} | GAZETTE_START_UNREAD | {_UQN + "27461"}  # نظام نزع الملكية: بدأ العمل به قرابة 2026-01-17
 
 
 def apply_swaps(batch: dict, out: dict, starts: dict, warned: set) -> None:

@@ -38,7 +38,7 @@ def entry(label, old, new, change="text", amendment=None):
 
 BATCH = {"batch": "تجربة", "report": "r", "approved_on": "2026-01-01", "approval": "موافقة.",
          "articles": [entry("المادة (2)", OLD, NEW), entry("المادة (3)", HEAD_OLD, HEAD_OLD, "heading_only", "المشرف ومساعدوه")],
-         "replaced": [{"law": GONE, "url": URL2, "replaced_on": "2026-01-01", "evidence": "حل محله نظام أحدث.", "sources": []}]}
+         "replaced": [{"law": GONE, "url": URL2, "replaced_on": "2026-01-01", "evidence": "حل محله نظام أحدث.", "start_source": URL, "sources": []}]}
 
 
 @pytest.fixture(scope="module")

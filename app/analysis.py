@@ -1,5 +1,5 @@
 """محرك التحليل الموثق (RAG): تصنيف المجال، أسئلة المتابعة، فصل الوقائع، الاسترجاع، التوليد، التحقق من الاستشهادات."""
-import hashlib
+import hmac
 import json
 import re
 from collections import Counter
@@ -711,7 +711,7 @@ def _next_steps(domains, facts) -> list[str]:
 def _audit(user, case, retrieved, cited, rejected, model, outcome):
     with tx() as c:
         c.execute("INSERT INTO answer_audit(user_id, case_id, kind, question_sha256, retrieved, cited, rejected_citations, model, outcome) VALUES (?,?,?,?,?,?,?,?,?)",
-                  (user["id"], case["id"], "analysis", hashlib.sha256(case["description"].encode()).hexdigest(),
+                  (user["id"], case["id"], "analysis", hmac.new(settings.jwt_secret.encode(), case["description"].encode(), "sha256").hexdigest(),
                    json.dumps([{"article_id": r["id"], "document_id": r["document_id"], "version_id": r["version_id"], "score": r["score"]} for r in retrieved]),
                    json.dumps([{"article_id": x["article_id"], "version_id": x["version_id"]} for x in cited]),
                    json.dumps(rejected, ensure_ascii=False), model, outcome))

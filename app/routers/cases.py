@@ -351,7 +351,7 @@ def revoke_share(aid: int, user=Depends(current_user)):
 
 
 # ما يظهر في الرابط المشترك: نصوص المكتبة وما بُني عليها وحدها. كل ما قد يحمل كلام المستخدم أو مستنداته يبقى خارجها.
-_SHARED_KEYS = ("status", "domains", "classification", "parties", "assessment", "legal_texts", "options", "disclaimer", "demo_data_used",
+_SHARED_KEYS = ("status", "domains", "classification", "legal_texts", "options", "disclaimer", "demo_data_used",
                 "auto_approval_notice", "unverified_status_notice", "newer_notice", "sole_unsettled_basis", "fallback_notice", "prediction_notice")
 
 
@@ -368,6 +368,10 @@ def shared(token: str):
         raise HTTPException(404, "الرابط غير صالح أو منتهي")
     full = merge_reviewed_explanations(data["aid"], json.loads(a["result_json"]))
     res = {k: full[k] for k in _SHARED_KEYS if k in full}
+    # حقوق كل طرف كما في النصوص، دون بيان أيهم صاحب التقرير ولا تقييم موقفه
+    parties = full.get("parties") or {}
+    res["parties"] = {"groups": [{k: v for k, v in g.items() if k != "is_user"} for g in parties.get("groups") or []],
+                      "unattributed": parties.get("unattributed") or []}
     names = "، ".join(d["name_ar"] for d in res.get("domains", []))
     res["summary"] = "نصوص نظامية متصلة بموضوع" + (f" في مجال: {names}." if names else ".")
     return {"title": "تقرير قانوني" + (f" — {names}" if names else ""), "created_at": a["created_at"], "result": res, "shared": True}

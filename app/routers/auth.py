@@ -47,13 +47,16 @@ def register(body: RegisterIn):
     if settings.pilot_mode:
         if not settings.pilot_invite_code or not hmac.compare_digest(body.invite_code.strip().encode(), settings.pilot_invite_code.encode()):
             raise HTTPException(403, "التسجيل في التجربة المحدودة برمز دعوة صحيح")
-        if q1("SELECT COUNT(*) n FROM users WHERE role='individual'")["n"] >= settings.pilot_max_users:
-            raise HTTPException(403, "اكتمل عدد المشاركين في التجربة المحدودة")
     if q1("SELECT 1 FROM users WHERE email=?", (email,)):
         raise HTTPException(409, "هذا البريد مسجل مسبقاً")
+    password_hash = hash_password(body.password)
     with tx() as c:
+        if settings.pilot_mode:  # العد والإضافة تحت قفل واحد، وإلا تجاوز تسجيلان متزامنان الحد
+            n = c.execute(f"SELECT COUNT(*) FROM users WHERE role NOT IN ({','.join('?' * len(STAFF_ROLES))})", tuple(STAFF_ROLES)).fetchone()[0]
+            if n >= settings.pilot_max_users:
+                raise HTTPException(403, "اكتمل عدد المشاركين في التجربة المحدودة")
         cur = c.execute("INSERT INTO users(email, display_name, password_hash, role, plan_code) VALUES (?,?,?,?,?)",
-                        (email, body.display_name.strip(), hash_password(body.password), "individual", "free"))
+                        (email, body.display_name.strip(), password_hash, "individual", "free"))
     u = dict(q1("SELECT * FROM users WHERE id=?", (cur.lastrowid,)))
     audit(u["id"], "user.register", f"user:{u['id']}", f"terms:{TERMS_VERSION}")
     return {"token": make_token(u["id"], u["role"]), "user": _public_user(u)}

@@ -8,6 +8,7 @@ from .config import settings
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 _lock = threading.RLock()
+_whole = False  # داخل whole(): لا يثبت tx الداخلي شيئاً وحده
 
 
 def connect(path: str | None = None) -> sqlite3.Connection:
@@ -44,12 +45,33 @@ def reset_conn(path: str | None = None) -> sqlite3.Connection:
 def tx():
     conn = get_conn()
     with _lock:
+        if _whole:
+            yield conn
+            return
         try:
             yield conn
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+
+
+@contextmanager
+def whole():
+    """كل ما يُكتب داخله، ولو عبر tx متعددة، يثبت معاً أو لا يثبت منه شيء."""
+    global _whole
+    conn = get_conn()
+    with _lock:
+        conn.execute("BEGIN IMMEDIATE")
+        _whole = True
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            _whole = False
 
 
 def migrate(conn: sqlite3.Connection | None = None) -> list[str]:
@@ -60,8 +82,12 @@ def migrate(conn: sqlite3.Connection | None = None) -> list[str]:
     for f in sorted(MIGRATIONS_DIR.glob("*.sql")):
         if f.name in applied:
             continue
-        conn.executescript(f.read_text(encoding="utf-8"))
-        conn.execute("INSERT INTO schema_migrations(name) VALUES (?)", (f.name,))
+        # الترحيل وسجله معاملة واحدة: انقطاع في منتصفه لا يترك قاعدة لا تفتح
+        try:
+            conn.executescript(f"BEGIN;\n{f.read_text(encoding='utf-8')}\n;INSERT INTO schema_migrations(name) VALUES ('{f.name}');\nCOMMIT;")
+        except sqlite3.Error:
+            conn.rollback()
+            raise
         done.append(f.name)
     conn.commit()
     return done

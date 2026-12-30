@@ -45,6 +45,9 @@ def to_markdown(rep: dict) -> str:
 
 
 def main(argv):
+    for stream in (sys.stdout, sys.stderr):  # ويندوز يكتب إلى ملف بترميز لا يحمل العربية
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     cmd = argv[1] if len(argv) > 1 else "report"
     if cmd in ("--help", "-h", "help"):
         print(__doc__)
@@ -83,8 +86,11 @@ def main(argv):
     elif cmd == "fill-amended":
         print(json.dumps(amended.fill([Path(a) for a in argv[2:]]), ensure_ascii=False))
     elif cmd == "adopt-amendments":
-        for batch in ("batch1", "batch2"):
-            print(json.dumps({batch: adoption.run(batch, apply="--apply" in argv)}, ensure_ascii=False, indent=1))
+        try:
+            print(json.dumps(adoption.run_all(["batch1", "batch2"], apply="--apply" in argv), ensure_ascii=False, indent=1))
+        except adoption.Mismatch as e:
+            print(f"توقفت العملية ولم يتغير شيء في المكتبة: {e}")
+            return 1
     elif cmd == "recheck-held":
         print(json.dumps(collector.recheck_held(), ensure_ascii=False, indent=1))
     elif cmd == "restore-originals":

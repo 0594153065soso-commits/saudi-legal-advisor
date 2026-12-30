@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import arabic, boe, library, newer
 from .config import settings
-from .db import get_conn, q, q1, tx
+from .db import get_conn, q, q1, tx, whole
 
 BATCHES = Path(__file__).parent / "adoptions"
 
@@ -90,6 +90,8 @@ def plan(batch: dict) -> dict:
             raise Mismatch(f"{law['document']['title']}: الاعتماد يغيّر مادة أخرى")
         out["adopt"].append({**law, "text": text})
     for e in batch["replaced"]:
+        if not e.get("start_source"):
+            raise Mismatch(f"{e['law']}: لا مصدر رسمي مسجل لنفاذ ما حل محله")
         doc = _document(e)
         if not doc:
             out["missing"].append(e["law"])
@@ -147,15 +149,30 @@ def _adopt(law: dict, batch: dict) -> int:
     return vid
 
 
-def run(name: str, apply: bool = False) -> dict:
-    batch = load(name)
-    todo = plan(batch)
-    out = {"applied": False, "done_before": todo["done"], "missing": todo["missing"], "backup": None,
-           "articles": [f"{e['law']}، {e['label']}" for law in todo["adopt"] for e in law["entries"]],
-           "replaced": [r["entry"]["law"] for r in todo["replace"]], "waiting_for_owner": not batch["approved_on"]}
-    if not apply or not batch["approved_on"] or not (todo["adopt"] or todo["replace"]):
+def run_all(names: list[str], apply: bool = False) -> dict[str, dict]:
+    """يفحص كل الدفعات، ثم نسخة احتياطية واحدة، ثم يكتبها كلها معاً. أي اختلاف أو عطل لا يترك منها شيئاً."""
+    batches = {n: load(n) for n in names}
+    out = {}
+    for name, batch in batches.items():
+        todo = plan(batch)
+        out[name] = {"applied": False, "done_before": todo["done"], "missing": todo["missing"], "backup": None,
+                     "articles": [f"{e['law']}، {e['label']}" for law in todo["adopt"] for e in law["entries"]],
+                     "replaced": [r["entry"]["law"] for r in todo["replace"]], "waiting_for_owner": not batch["approved_on"]}
+    ready = [n for n in names if batches[n]["approved_on"] and (out[n]["articles"] or out[n]["replaced"])]
+    if not apply or not ready:
         return out
-    out["backup"] = backup().name
+    saved = backup().name
+    with whole():
+        for name in ready:
+            _write(batches[name])
+    for name in ready:
+        out[name].update(applied=True, backup=saved)
+    library._INDEX.invalidate()
+    return out
+
+
+def _write(batch: dict) -> None:
+    todo = plan(batch)
     for law in todo["adopt"]:
         _adopt(law, batch)
     with tx() as c:
@@ -163,9 +180,10 @@ def run(name: str, apply: bool = False) -> dict:
             c.execute("""UPDATE documents SET legal_status='repealed', status_evidence=?,
                          superseded_by_document_id=(SELECT id FROM documents WHERE official_url=? AND org_id IS NULL AND is_demo=0) WHERE id=?""",
                       (r["entry"]["evidence"], r["entry"].get("by_url"), r["document"]["id"]))
-    library._INDEX.invalidate()
-    out["applied"] = True
-    return out
+
+
+def run(name: str, apply: bool = False) -> dict:
+    return run_all([name], apply)[name]
 
 
 def of_version(version_id: int) -> dict[str, dict]:

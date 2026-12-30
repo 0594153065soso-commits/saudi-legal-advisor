@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import files as filesvc
-from .. import library
+from .. import legal_registry, library
 from ..db import q, q1, rows, tx
 from ..config import settings
 from ..security import ROLES, audit, clear_login_failures, hash_password, rate_limit, require
@@ -490,7 +490,21 @@ def launch_blockers() -> list[dict]:
         ("prices", not q1("SELECT 1 FROM plans WHERE active=1 AND code<>'free' AND price_sar_monthly IS NULL"), "أسعار الباقات المدفوعة غير محددة"),
         ("official_documents", q1("SELECT 1 FROM documents WHERE is_demo=0 AND current_version_id IS NOT NULL"), "لا وثائق رسمية في المكتبة"),
     ]
+    if due := replacements_due():
+        checks.append(("replacement_missing", False, "نصوص خرجت من الإجابات لانتهاء العمل بها ولم يدخل بديلها: " + "، ".join(due)
+                       + ". اجمع البديل ثم شغّل collect.py recheck-held"))
     return [{"code": code, "message": message} for code, ok, message in checks if not ok]
+
+
+def replacements_due() -> list[str]:
+    """نص حل محله غيره وبديله ليس في الإجابات: يفقد المستخدم الموضوع كله ما لم يُنبَّه المدير."""
+    today, out = library.now_iso()[:10], []
+    for old, day in legal_registry.REPLACED_FROM.items():
+        doc = q1("SELECT title FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND org_id IS NULL", (old,))
+        if day <= today and doc and not q1("SELECT 1 FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND is_enabled=1 AND org_id IS NULL",
+                                           (legal_registry.REPLACED_BY[old][0],)):
+            out.append(doc["title"])
+    return out
 
 
 @router.get("/readiness")

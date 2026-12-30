@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import os
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -186,6 +187,8 @@ def clear_login_failures(email: str) -> None:
 
 # ---------- تحديد المعدل (في الذاكرة؛ استبدله بـ Redis عند تعدد الخوادم) ----------
 _hits: dict[str, deque] = defaultdict(deque)
+_hits_lock = threading.Lock()
+_swept = 0.0
 
 
 def _db_hit(key: str, now: float) -> int:
@@ -209,15 +212,18 @@ def rate_limit(request: Request):
         if _db_hit(key, now) > settings.rate_limit_per_minute:
             raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
         return
-    if len(_hits) > 2000:  # عناوين لم تعد نشطة
-        for k in [k for k, v in _hits.items() if not v or now - v[-1] > 60]:
-            del _hits[k]
-    dq = _hits[key]
-    while dq and now - dq[0] > 60:
-        dq.popleft()
-    if len(dq) >= settings.rate_limit_per_minute:
-        raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
-    dq.append(now)
+    global _swept
+    with _hits_lock:
+        if len(_hits) > 2000 and now - _swept > 60:  # عناوين لم تعد نشطة
+            _swept = now
+            for k in [k for k, v in _hits.items() if not v or now - v[-1] > 60]:
+                del _hits[k]
+        dq = _hits[key]
+        while dq and now - dq[0] > 60:
+            dq.popleft()
+        if len(dq) >= settings.rate_limit_per_minute:
+            raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
+        dq.append(now)
 
 
 def reset_rate_limits():
