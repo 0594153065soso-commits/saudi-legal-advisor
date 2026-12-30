@@ -629,7 +629,7 @@ def test_disputing_an_enforcement_does_not_stop_it(laws):
     ("كيف أنقل ملكية شقة", "property_transfer"), ("فصلوني من العمل تعسفياً", "labour_settlement"), ("كيف أشتكي في مكتب العمل", "labour_settlement"),
     ("ابغى ارفع قضية عمالية", "labour_settlement"), ("كيف أقدم بلاغ تجاري", "commercial_report"), ("متجر إلكتروني غشني كيف أشتكي عليه", "commercial_report"),
     ("ابي اقدم طلب صلح", "reconciliation"), ("كيف أرسل إخطار مطالبة مالية", "claim_notice"), ("ابي اتنازل عن طلب التنفيذ", "end_enforcement"), ("كيف أستأنف حكم", "objection"),
-    ("كيف أثبت سداد طلب تنفيذ", "payment_proof"), ("خسرت القضية وابي استأنف", "objection"), ("ابغى اقدم استئناف على حكم", "objection"), ("خصمي قدم استئناف على حكم لصالحي", "objection"), ("ابي امهال من محكمة التنفيذ", "postpone"), ("ابي امهل المدين شهرين في التنفيذ", "postpone"), ("راعي المحل رفع علي شكوى في مكتب العمل", "labour_settlement"),
+    ("كيف أثبت سداد طلب تنفيذ", "payment_proof"), ("خسرت القضية وابي استأنف", "objection"), ("طلع الحكم مو لصالحي كيف استأنف", "objection"), ("صدر الحكم ضدي وابي اعترض", "objection"), ("ابغى اقدم استئناف على حكم", "objection"), ("خصمي قدم استئناف على حكم لصالحي", "objection"), ("ابي امهال من محكمة التنفيذ", "postpone"), ("ابي امهل المدين شهرين في التنفيذ", "postpone"), ("راعي المحل رفع علي شكوى في مكتب العمل", "labour_settlement"),
     ("الشركة فصلتني بدون سبب", "labour_settlement"), ("ابي ابيع بيتي كيف افرغه", "property_transfer"), ("ابي اقفل طلب التنفيذ لانه سدد لي", "end_enforcement"), ("سددت المبلغ لطالب التنفيذ بتحويل", "payment_proof"), ("كيف اقدم طلب افلاس لمؤسستي", "bankruptcy"),
 ])
 def test_other_documented_services_are_found(client, laws, text, code):
@@ -637,6 +637,19 @@ def test_other_documented_services_are_found(client, laws, text, code):
     assert r["topic"] == code and r["result"] is None and r["question"]["key"] == "confirm_" + code  # لا خطوات قبل أن نعرف أنه صاحب الطلب
     r = client.post("/api/services/ask", json={"text": text, "topic": code, "answers": {"confirm_" + code: "yes"}}).json()
     assert r["result"]["service"]["code"] == code and r["result"]["service"]["items"]["step"]
+
+
+@pytest.mark.parametrize("text", ["كيف اودع مذكرة رد في قضيتي", "القاضي طلب مني مذكرة بعد الجلسة"])
+def test_a_memo_in_an_open_case_is_understood(client, laws, text):
+    r = client.post("/api/services/ask", json={"text": text}).json()
+    assert r["topic"] == "lawsuit" and r["question"]["key"] == "role" and r["result"] is None
+
+
+@pytest.mark.parametrize("text", ["كيف استأنف الدراسة", "وش حكم التأخر عن الدوام", "ابي مذكرة رياضيات", "صدر حكم تحكيم وابي اعترض", "صدر حكم من ديوان المظالم وابي اعترض", "صدر حكم محكمين وابي اعترض",
+                                  "طلع حكم المباراة وابي اعترض", "وصلتني مذكرة القبض من المحكمة", "مذكرة تفاهم بخصوص قضية فلسطين"])
+def test_like_sounding_words_are_not_an_appeal_or_a_memo(client, laws, text):
+    r = client.post("/api/services/ask", json={"text": text}).json()
+    assert r["question"] is None and r["result"] is None
 
 
 # جمل وجدها المراجع المستقل: صاحبها هو الطرف الآخر

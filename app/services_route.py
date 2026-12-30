@@ -233,7 +233,7 @@ TOPICS = (*KINDS, *CONFIRM)  # وغيرها خدمة طُلبت باسمها، �
 _ASK = r"\b(?:و)?(?:ابي|ابغي|ابغا|اريد|ودي|احتاج|كيف|اقدم|تقديم|طلب|اسوي|اطلع|استخرج|استخراج|اصدر|اصدار)\b"
 _STOP = r"^(?!.*\b(?:افسخ|فسخ|الغي|الغاء|سياره|سيارات|مركبه|تجاريه|عفش\w*|اثاث\w*)\b).*"
 SERVICE_REQUESTS = [(code, re.compile(rx)) for code, rx in (
-    ("objection", r"^(?!.*\b(?:ال)?(?:تحكيم|محكمين|نقض|مظالم|اداريه)\b).*\b(?:ال|و)?(?:اعترض|اعتراض|استيناف|استانف)\b.*\b(?:ال)?(?:حكم|حكما)\b|\b(?:ال)?قضيه\b.*\b(?:استانف|استيناف)\b"),
+    ("objection", r"^(?!.*\b(?:ال)?(?:تحكيم|محكمين|نقض|مظالم|اداريه)\b).*\b(?:ال|و)?(?:اعترض|اعتراض|استيناف|استانف)\b.*\b(?:ال)?(?:حكم|حكما)\b|^(?!.*\b(?:ال)?(?:تحكيم|محكمين|نقض|مظالم|اداريه|مباراه)\b).*\b(?:صدر|طلع|نزل)\b.*\b(?:ال)?حكم\b.*\b(?:استانف|استيناف|اعترض|اعتراض)\b|\b(?:ال)?قضيه\b.*\b(?:استانف|استيناف)\b"),
     ("end_enforcement", r"^(?!.*\b(?:ضدي|علي) *$).*\b(?:انهي|انهاء|اقفل|الغي|الغاء|اتنازل|تنازل|اسحب|سحب)\b.*\b(?:ال)?تنفيذ\b"),
     ("postpone", r"\b(?:امهال|امهل|مهله|تاجيل)\b.*\b(?:ال)?تنفيذ\b"),
     ("payment_proof", r"\b(?:اثبت|اثبات)\b.*\bسداد\w*\b|\bسددت\b.*\b(?:ال)?تنفيذ\b"),
@@ -246,6 +246,9 @@ SERVICE_REQUESTS = [(code, re.compile(rx)) for code, rx in (
     ("reconciliation", rf"{_ASK}.*\bصلح\b|\bمنصه تراضي\b"),
     ("bankruptcy", rf"{_ASK}.*\b(?:ال)?افلاس\b"),
 )]
+
+# مذكرة في قضية قائمة: يُسأل صاحبها عن موضعه من الدعوى ثم عن الجلسة
+_MEMO = re.compile(r"^(?!.*\bمذكر\w+ (?:ال)?(?:قبض|توقيف|تفاهم|تفتيش)\b).*(?:\bمذكر(?:ه|تي)\b.*\b(?:ال)?(?:قضيه|قضيتي|قاضي|دعوي|جلسه|محكمه)\b|\b(?:ال)?(?:قضيه|قضيتي|قاضي|دعوي|جلسه|محكمه)\b.*\bمذكر(?:ه|تي)\b)")
 
 # يطلبها الطرفان بالعبارة نفسها، وسؤالها يفصل بينهما، فلا يُحوَّل من ذكر أنها عليه إلى سؤال المبلغ
 EITHER_SIDE = ("labour_settlement", "commercial_report", "reconciliation", "payment_proof", "postpone")
@@ -260,6 +263,8 @@ def topic(text: str) -> str | None:
     asked = next((code for code, rx in SERVICE_REQUESTS if rx.search(t)), None)
     if asked in ("objection", "claim_notice") or asked in EITHER_SIDE and not _claims_money(t) or asked and not against and not _claims_money(t):
         return asked
+    if _MEMO.search(t):
+        return "lawsuit"
     # الوصف قد يحتمل الطرفين («ما سددت القرض»)، وسؤال «المبلغ لك أم عليك؟» هو ما يفصل لا الكلمات
     if _claims_money(t) and not _CRIME.search(t) and (_LENT.search(t) or not _FAMILY.search(t)):
         return "money_claim"
