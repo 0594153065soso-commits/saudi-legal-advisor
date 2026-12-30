@@ -8,10 +8,17 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+ROOT = Path(__file__).resolve().parent.parent
+try:
+    from app import config  # noqa: E402, F401  يقرأ ملف .env نفسه الذي يقرؤه الخادم
+except RuntimeError:  # مفاتيح الإنتاج ناقصة: لا حاجة للنسخة بها
+    pass
+
 
 def main() -> None:
-    db = Path(os.environ.get("DATABASE_PATH", "./data/app.db"))
-    storage = Path(os.environ.get("STORAGE_DIR", "./data/files"))
+    db = Path(os.environ.get("DATABASE_PATH", ROOT / "data" / "app.db"))
+    storage = Path(os.environ.get("STORAGE_DIR", ROOT / "data" / "files"))
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "./backups")
     if not db.is_file():
         raise SystemExit(f"لا توجد قاعدة بيانات في {db}")

@@ -10,6 +10,7 @@
 """
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # الطبقات الست التي يفرض البرومبت الفصل بينها (القسم 4) + الأحكام
 DOC_CLASSES = {
@@ -557,21 +558,28 @@ GAZETTE_WITH_WARNING |= {_UQN2 + n for n in (
 GAZETTE_WITH_WARNING |= {new for new, _ in REPLACED_BY.values()} | GAZETTE_START_UNREAD | {_UQN + "27461"}  # نظام نزع الملكية: بدأ العمل به قرابة 2026-01-17
 
 
-def apply_swaps(batch: dict, out: dict, starts: dict, warned: set) -> None:
+def is_official(url: str | None) -> bool:
+    """رابط آمن على موقع حكومي سعودي."""
+    u = urlsplit(url or "")
+    return u.scheme == "https" and (u.hostname or "").endswith(".gov.sa")
+
+
+def apply_swaps(batch: dict, out: dict, starts: dict, warned: set, by: dict) -> None:
     """نظام حل محله نظام: يخرج القديم من الإجابات ويدخلها الجديد في اليوم نفسه.
 
     لا أثر له قبل موافقة المالك (approved_on)، ولا قبل مصدر رسمي يثبت تاريخ نفاذ البديل (start_source): التاريخ المحسوب لا يكفي."""
     if not batch["approved_on"]:
         return
     for s in batch["swaps"]:
-        if not s["start_source"]:
+        if not is_official(s["start_source"]):
             continue
         out[s["url"]] = s["on"]
+        by[s["url"]] = (s["by_urls"][0], s["start_source"])
         starts.update({u: (s["on"], s["proof"]) for u in s["by_urls"]})
         warned.update(s["by_urls"])
 
 
-apply_swaps(json.loads((Path(__file__).parent / "adoptions" / "batch2.json").read_text(encoding="utf-8")), REPLACED_FROM, GAZETTE_STARTS, GAZETTE_WITH_WARNING)
+apply_swaps(json.loads((Path(__file__).parent / "adoptions" / "batch2.json").read_text(encoding="utf-8")), REPLACED_FROM, GAZETTE_STARTS, GAZETTE_WITH_WARNING, REPLACED_BY)
 
 
 # وثائق محددة من مواقع الجهات نفسها (روابط من بحث مقيد بنطاق الجهة، 2026-12-23)

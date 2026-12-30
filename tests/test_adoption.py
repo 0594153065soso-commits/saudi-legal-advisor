@@ -145,11 +145,11 @@ def test_second_batch_waits_for_the_owner_and_copies_the_register():
 def test_swaps_take_effect_only_when_approved_and_officially_dated():
     s = {"url": "old", "on": "2027-01-02", "by_urls": ["new"], "proof": "دليل", "start_source": "https://www.uqn.gov.sa/x"}
     out, starts, warned = {}, {}, set()
-    legal_registry.apply_swaps({"approved_on": None, "swaps": [s]}, out, starts, warned)
+    legal_registry.apply_swaps({"approved_on": None, "swaps": [s]}, out, starts, warned, {})
     assert not out and not starts and not warned
-    legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [{**s, "start_source": None}]}, out, starts, warned)
+    legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [{**s, "start_source": None}]}, out, starts, warned, {})
     assert not out and not starts and not warned  # التاريخ محسوب لا مثبت
-    legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [s]}, out, starts, warned)
+    legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [s]}, out, starts, warned, {})
     assert out == {"old": "2027-01-02"} and starts == {"new": ("2027-01-02", "دليل")} and warned == {"new"}
 
 

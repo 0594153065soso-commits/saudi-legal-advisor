@@ -83,10 +83,13 @@ def migrate(conn: sqlite3.Connection | None = None) -> list[str]:
         if f.name in applied:
             continue
         # الترحيل وسجله معاملة واحدة: انقطاع في منتصفه لا يترك قاعدة لا تفتح
+        # والسجل أولاً: خادمان بدآ معاً يفوز أحدهما، ويجد الآخر الترحيل مطبقاً
         try:
-            conn.executescript(f"BEGIN;\n{f.read_text(encoding='utf-8')}\n;INSERT INTO schema_migrations(name) VALUES ('{f.name}');\nCOMMIT;")
-        except sqlite3.Error:
+            conn.executescript(f"BEGIN IMMEDIATE;\nINSERT INTO schema_migrations(name) VALUES ('{f.name}');\n{f.read_text(encoding='utf-8')}\n;COMMIT;")
+        except sqlite3.Error as exc:
             conn.rollback()
+            if isinstance(exc, sqlite3.IntegrityError) and conn.execute("SELECT 1 FROM schema_migrations WHERE name=?", (f.name,)).fetchone():
+                continue
             raise
         done.append(f.name)
     conn.commit()
@@ -102,9 +105,11 @@ def rollback(name: str, conn: sqlite3.Connection | None = None) -> None:
     down = MIGRATIONS_DIR / "down" / name
     if not down.exists():
         raise ValueError("لا يوجد ملف تراجع لهذا الترحيل؛ استعد من نسخة احتياطية")
-    conn.executescript(down.read_text(encoding="utf-8"))
-    conn.execute("DELETE FROM schema_migrations WHERE name=?", (name,))
-    conn.commit()
+    try:
+        conn.executescript(f"BEGIN IMMEDIATE;\n{down.read_text(encoding='utf-8')}\n;DELETE FROM schema_migrations WHERE name='{name}';\nCOMMIT;")
+    except sqlite3.Error:
+        conn.rollback()
+        raise
 
 
 def q(sql: str, params=()) -> list[sqlite3.Row]:

@@ -45,17 +45,18 @@ def test_unexpected_error_is_recorded_by_route_and_type_only(client, monkeypatch
     monkeypatch.setattr(cases, "q1", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("نص سري من الطلب")))
     r = TestClient(app, raise_server_exceptions=False).get(share_link())
     assert r.status_code == 500
+    security.flush_background_audit()
     row = dict(q("SELECT * FROM audit_log WHERE action='server.error'")[0])
     assert row["target"] == "/api/shared/{token}" and row["details"] == "RuntimeError"
     assert alerts(client)["server_error"]["count"] == 1
 
 
 def test_error_logging_never_hides_the_answer_when_the_database_is_down(client, monkeypatch):
-    from app import main
     from app.routers import cases
     monkeypatch.setattr(cases, "q1", lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
-    monkeypatch.setattr(main, "audit", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+    monkeypatch.setattr(settings, "db_path", "/nonexistent/app.db")
     r = TestClient(app, raise_server_exceptions=False).get(share_link())
+    security.flush_background_audit()
     assert r.status_code == 500 and "حدث خطأ" in r.json()["detail"]
 
 

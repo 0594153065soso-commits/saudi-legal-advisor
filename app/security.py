@@ -2,10 +2,13 @@
 import base64
 import hashlib
 import hmac
+import logging
 import os
+import sqlite3
 import threading
 import time
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -14,6 +17,8 @@ from fastapi import Depends, HTTPException, Request
 
 from .config import settings
 from .db import q1, tx
+
+log = logging.getLogger("sla")
 
 ROLES = ["individual", "pro", "lawyer", "company", "content_manager", "reviewer", "admin"]
 
@@ -155,6 +160,30 @@ def require(perm: str):
 def audit(actor_id: int | None, action: str, target: str, details: str = ""):
     with tx() as c:
         c.execute("INSERT INTO audit_log(actor_id, action, target, details) VALUES (?,?,?,?)", (actor_id, action, target, details[:500]))
+
+
+_background = ThreadPoolExecutor(1, thread_name_prefix="audit")
+
+
+def _write_audit(action: str, target: str, details: str) -> None:
+    try:
+        conn = sqlite3.connect(settings.db_path, timeout=2)  # اتصال مستقل: لا ينتظر قفل التطبيق ولا يحجزه
+        try:
+            with conn:
+                conn.execute("INSERT INTO audit_log(action, target, details) VALUES (?,?,?)", (action, target, details[:500]))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        log.error("تعذر تسجيل الخطأ في سجل التنبيهات")
+
+
+def audit_in_background(action: str, target: str, details: str = "") -> None:
+    _background.submit(_write_audit, action, target, details)
+
+
+def flush_background_audit() -> None:
+    """ينتظر ما أُرسل قبله."""
+    _background.submit(lambda: None).result()
 
 
 # ---------- قفل محاولات الدخول ----------

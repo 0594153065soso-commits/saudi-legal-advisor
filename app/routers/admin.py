@@ -504,7 +504,7 @@ def replacements_due() -> list[str]:
     for old, day in legal_registry.REPLACED_FROM.items():
         doc = q1("SELECT title FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND org_id IS NULL", (old,))
         if day <= today and doc and not q1("SELECT 1 FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND is_enabled=1 AND org_id IS NULL",
-                                           (legal_registry.REPLACED_BY[old][0],)):
+                                           (legal_registry.REPLACED_BY.get(old, ("",))[0],)):
             out.append(doc["title"])
     return out
 
@@ -663,7 +663,7 @@ def ops_alerts(user=Depends(require("audit.read"))):
     if c := n.get("server.error"):
         add("server_error", c, f"أخطاء غير متوقعة في الخادم خلال 24 ساعة: {c}. المسار والنوع في سجل الإجراءات.")
     if c := n.get("auth.locked"):
-        add("auth_locked", c, f"حسابات قُفلت بعد محاولات دخول خاطئة خلال 24 ساعة: {c}.")
+        add("auth_locked", c, f"مرات قفل الدخول بعد محاولات خاطئة خلال 24 ساعة: {c}. قد يكون البريد المجرَّب غير مسجل.")
     if (c := n.get("auth.mfa_failed", 0)) >= 5:
         add("mfa_failed", c, f"رموز تحقق خاطئة خلال 24 ساعة: {c}.")
     free = shutil.disk_usage(Path(settings.db_path).resolve().parent)[2]
