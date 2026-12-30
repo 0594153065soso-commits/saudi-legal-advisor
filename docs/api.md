@@ -25,6 +25,13 @@
 | GET | `/api/plans` | المكتبة والمحتوى العام |
 | GET | `/api/sources` | المكتبة والمحتوى العام |
 | GET | `/api/library/search` | المكتبة والمحتوى العام |
+| GET | `/api/services` | دليل الخدمات والإجراءات |
+| GET | `/api/services/{code}` | دليل الخدمات والإجراءات |
+| POST | `/api/services/ask` | دليل الخدمات والإجراءات |
+| GET | `/api/cases/{case_id}/procedure` | دليل الخدمات والإجراءات |
+| PUT | `/api/cases/{case_id}/procedure` | دليل الخدمات والإجراءات |
+| GET | `/api/admin/services/{code}` | الخدمة كاملة ولو سُجل تغيّرها، ليقارنها الموظف بالصفحة الرسمية (`sources.manage`) |
+| POST | `/api/admin/services/{code}/check` | دليل الخدمات والإجراءات |
 | GET | `/api/library/documents` | المكتبة والمحتوى العام |
 | GET | `/api/library/documents/{doc_id}` | المكتبة والمحتوى العام |
 | GET | `/api/library/documents/{doc_id}/diff` | المكتبة والمحتوى العام |
