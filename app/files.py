@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import arabic, library
 from .config import settings
+from .db import q, tx
 from .security import encrypt
 
 ALLOWED = {
@@ -117,6 +118,16 @@ def delete_user_dir(owner_id: int):
     shutil.rmtree(Path(settings.storage_dir) / str(owner_id), ignore_errors=True)
 
 
+def purge_expired() -> int:
+    """يحذف ما انتهت مدة الاحتفاظ به من مستندات المستخدمين. يُشغّل يومياً في الإنتاج وحده."""
+    expired = q("SELECT id, storage_key FROM user_files WHERE retention_until < ?", (datetime.now(timezone.utc).strftime("%Y-%m-%d"),))
+    with tx() as c:
+        c.executemany("DELETE FROM user_files WHERE id=?", [(f["id"],) for f in expired])
+    for f in expired:
+        delete_blob(f["storage_key"])
+    return len(expired)
+
+
 CLAUSE_FLAGS = [
     (r"شرط جزائي|غرامة|غرامه", "بند غرامة أو شرط جزائي", "قد يرتب عليك مبالغ عند الإخلال؛ تحقق من تناسبها وشروط استحقاقها."),
     (r"تجديد تلقائي|يتجدد تلقائيا|يتجدد تلقائياً", "تجديد تلقائي", "قد يستمر العقد دون إجراء منك؛ انتبه لمهلة الإشعار بعدم التجديد."),
@@ -141,4 +152,6 @@ def flag_clauses(text: str, org_id: int | None = None) -> list[dict]:
                     "note": "تنبيه آلي للمراجعة وليس حكماً على صحة البند.",
                 })
                 break
-    return flags[:20]
+        if len(flags) == 20:
+            break
+    return flags

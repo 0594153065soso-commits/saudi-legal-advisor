@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from .. import adoption, amended, analysis, library
-from ..config import settings
+from .. import adoption, amended, analysis, library, newer
+from ..config import TERMS_VERSION, settings
 from ..llm import external_ai_info
 from ..db import q, q1, rows
 from ..security import optional_user, rate_limit, require
@@ -18,6 +18,11 @@ def meta():
         "demo_documents": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=1")["n"],
         "external_ai": external_ai_info(),
         "strict_sources": settings.strict_sources,
+        "operator": {"name": settings.operator_name, "support_email": settings.support_email},
+        "terms_version": TERMS_VERSION,
+        "pilot": settings.pilot_mode,
+        "auto_delete_files": settings.env == "production",
+        "file_retention_days": settings.file_retention_days,
         "official_documents": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=0 AND current_version_id IS NOT NULL AND org_id IS NULL")["n"],
     }
 
@@ -74,7 +79,7 @@ def _slim(r: dict) -> dict:
                               "doc_type", "legal_status", "official_url", "last_verified_at", "is_demo", "domain_code", "score")} | {
         "approval_mode": r.get("approval_mode", "human"),
         "legal_status_ar": library.LEGAL_STATUS.get(r["legal_status"]), "doc_type_ar": library.DOC_TYPES.get(r["doc_type"]),
-        "match_reasons": r.get("match_reasons", [])}
+        "match_reasons": r.get("match_reasons", []), "newer": newer.of(r["official_url"], r["label"], r["text"])}
 
 
 @router.get("/library/documents")
@@ -120,11 +125,15 @@ def get_document(doc_id: int, version_id: int | None = None, user=Depends(option
         d["versions"] = [v for v in d["versions"] if v["review_status"] in ("approved", "superseded")]
     d["amended"] = amended.of_version(d["shown_version_id"])
     d["adopted"] = adoption.of_version(d["shown_version_id"])
+    d |= newer.of_document(d["official_url"], d["articles"]) if d["shown_version_id"] == d["current_version_id"] else {"newer": {}, "newer_added": [], "newer_document": None}
     return d
 
 
 @router.get("/library/documents/{doc_id}/diff")
 def doc_diff(doc_id: int, old: int, new: int, user=Depends(optional_user)):
+    d = q1("SELECT org_id, is_enabled, current_version_id FROM documents WHERE id=?", (doc_id,))
+    if not d or not _can_view_doc(dict(d), user):
+        raise HTTPException(404, "الوثيقة غير موجودة")
     for vid in (old, new):
         v = q1("SELECT document_id, review_status FROM document_versions WHERE id=?", (vid,))
         if not v or v["document_id"] != doc_id:
@@ -185,12 +194,15 @@ def compare_texts(body: CompareIn, user=Depends(require("compare.use"))):
             if not a:
                 raise HTTPException(404, "المادة غير موجودة")
             return a["text"]
-        return (txt or "")[:50000]
+        txt = txt or ""
+        if len(txt) > 50_000 or txt.count("\n") > 2_000:  # زمن المقارنة يتضاعف بعدد الأسطر
+            raise HTTPException(400, "النص أطول من حد المقارنة (50 ألف حرف و2000 سطر). قارن جزءاً منه.")
+        return txt
     return {"ops": library.diff_texts(get(body.left_article_id, body.left_text), get(body.right_article_id, body.right_text))}
 
 
 class CompareJudgmentsIn(BaseModel):
-    ids: list[int]
+    ids: list[int] = Field(max_length=4)
 
 
 @router.post("/compare/judgments")

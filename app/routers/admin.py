@@ -6,10 +6,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import files as filesvc
-from .. import library
+from .. import legal_registry, library
 from ..db import q, q1, rows, tx
 from ..config import settings
-from ..security import ROLES, audit, rate_limit, require
+from ..security import ROLES, audit, clear_login_failures, hash_password, rate_limit, require
 
 router = APIRouter(prefix="/api/admin", tags=["الإدارة"], dependencies=[Depends(rate_limit)])
 
@@ -178,10 +178,14 @@ def import_document(body: DocIn, user=Depends(require("content.edit"))):
 
 
 @router.post("/documents/upload")
-async def import_document_file(file: UploadFile = File(...), meta: str = Form(...), user=Depends(require("content.edit"))):
-    data = await file.read(25 * 1024 * 1024 + 1)
+def import_document_file(file: UploadFile = File(...), meta: str = Form(...), user=Depends(require("content.edit"))):
+    data = file.file.read(25 * 1024 * 1024 + 1)
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(400, "الملف أكبر من 25 ميجابايت")
+    try:
+        doc = DocIn(**{**json.loads(meta), "text": "المادة (1): يُستخرج من الملف"})
+    except (ValueError, TypeError):
+        raise HTTPException(400, "بيانات الوثيقة ناقصة أو غير صالحة: يلزم العنوان والنوع والجهة على الأقل")
     try:
         mime = filesvc.sniff(file.filename or "x", data)
         text, method = filesvc.extract_text(mime, data)
@@ -189,9 +193,7 @@ async def import_document_file(file: UploadFile = File(...), meta: str = Form(..
         raise HTTPException(400, str(e))
     if not text.strip():
         raise HTTPException(400, "تعذر استخراج نص من الملف (قد يحتاج OCR). الصق النص يدوياً.")
-    d = json.loads(meta)
-    d["text"] = text
-    r = import_document(DocIn(**d), user)
+    r = import_document(doc.model_copy(update={"text": text}), user)
     orig = library.attach_original(r["version_id"], file.filename or "original", mime, data, method)
     audit(user["id"], "document.original", f"version:{r['version_id']}", orig["original_sha256"])
     return r | orig | {"message": r["message"] + " حُفظ الملف الأصلي مع بصمته؛ قارن النص المستخرج بالأصل وقيّم جودته قبل الاعتماد."}
@@ -314,6 +316,8 @@ def patch_document(doc_id: int, body: DocPatch, user=Depends(require("content.ed
     if not d0:
         raise HTTPException(404, "الوثيقة غير موجودة")
     d = body.model_dump(exclude_none=True)
+    if "legal_status" in d and not has_approve(user):
+        raise HTTPException(403, "تغيير حالة النفاذ يحتاج صلاحية الاعتماد")
     if d.get("legal_status") in ("in_force", "amended"):
         # الحالة النظامية الموثقة لا تُضبط بنص حر؛ تُسجل فقط عبر تحقق موثق من المصدر الرسمي
         raise HTTPException(400, "حالة «نافذة/معدلة» تُسجل عبر «تحقق من المصدر الرسمي» (POST /api/admin/documents/{id}/official-check) لا بالتعديل المباشر")
@@ -476,13 +480,40 @@ def collection_fetch_target(target_id: int, user=Depends(require("sources.manage
     return res
 
 
+def launch_blockers() -> list[dict]:
+    """ما يمنع فتح المنصة للجمهور ولا يصلحه الكود: إعدادات وقرارات عند المالك."""
+    from ..config import settings
+    checks = [
+        ("production_mode", settings.env == "production", "المنصة ليست في وضع الإنتاج (APP_ENV=production)"),
+        ("operator_name", settings.operator_name, "اسم الجهة المشغلة غير محدد (OPERATOR_NAME)"),
+        ("support_email", settings.support_email, "بريد الدعم غير محدد (SUPPORT_EMAIL)"),
+        ("prices", not q1("SELECT 1 FROM plans WHERE active=1 AND code<>'free' AND price_sar_monthly IS NULL"), "أسعار الباقات المدفوعة غير محددة"),
+        ("official_documents", q1("SELECT 1 FROM documents WHERE is_demo=0 AND current_version_id IS NOT NULL"), "لا وثائق رسمية في المكتبة"),
+    ]
+    if due := replacements_due():
+        checks.append(("replacement_missing", False, "نصوص خرجت من الإجابات لانتهاء العمل بها ولم يدخل بديلها: " + "، ".join(due)
+                       + ". اجمع البديل ثم شغّل collect.py recheck-held"))
+    return [{"code": code, "message": message} for code, ok, message in checks if not ok]
+
+
+def replacements_due() -> list[str]:
+    """نص حل محله غيره وبديله ليس في الإجابات: يفقد المستخدم الموضوع كله ما لم يُنبَّه المدير."""
+    today, out = library.now_iso()[:10], []
+    for old, day in legal_registry.REPLACED_FROM.items():
+        doc = q1("SELECT title FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND org_id IS NULL", (old,))
+        if day <= today and doc and not q1("SELECT 1 FROM documents WHERE official_url=? AND current_version_id IS NOT NULL AND is_enabled=1 AND org_id IS NULL",
+                                           (legal_registry.REPLACED_BY[old][0],)):
+            out.append(doc["title"])
+    return out
+
+
 @router.get("/readiness")
 def readiness(user=Depends(require("audit.read"))):
     """فحص جاهزية التشغيل: الوضع الصارم، البيانات التجريبية، صلاحية معرّف النموذج."""
     from ..config import settings
     from ..llm import check_model_ready
     return {
-        "env": settings.env, "strict_sources": settings.strict_sources,
+        "env": settings.env, "strict_sources": settings.strict_sources, "launch_blockers": launch_blockers(),
         "demo_documents_present": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=1 AND is_enabled=1")["n"],
         "eligible_documents": q1(f"SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.current_version_id IS NOT NULL AND {library.eligibility_clause()}")["n"],
         "active_sources": q1("SELECT COUNT(*) n FROM sources WHERE status='active'")["n"],
@@ -503,6 +534,10 @@ class LinkIn(BaseModel):
 
 @router.post("/documents/{doc_id}/links")
 def link_documents(doc_id: int, body: LinkIn, user=Depends(require("content.edit"))):
+    if body.relation in ("repeals", "amends") and not has_approve(user):
+        raise HTTPException(403, "تسجيل الإلغاء أو التعديل يحتاج صلاحية الاعتماد")
+    if body.to_document_id == doc_id:
+        raise HTTPException(400, "لا تُربط الوثيقة بنفسها")
     if not q1("SELECT 1 FROM documents WHERE id=?", (doc_id,)) or not q1("SELECT 1 FROM documents WHERE id=?", (body.to_document_id,)):
         raise HTTPException(404, "وثيقة غير موجودة")
     with tx() as c:
@@ -658,6 +693,23 @@ def patch_user(uid: int, body: UserPatch, user=Depends(require("users.manage")))
             c.execute(f"UPDATE users SET {','.join(k + '=?' for k in d)} WHERE id=?", list(d.values()) + [uid])
     audit(user["id"], "user.update", f"user:{uid}", json.dumps(d))
     return {"ok": True}
+
+
+@router.post("/users/{uid}/reset-password")
+def reset_password(uid: int, user=Depends(require("users.manage"))):
+    """كلمة مرور مؤقتة تُعرض للمدير مرة واحدة، ويلزم صاحب الحساب تغييرها عند أول دخول. لا بريد خارجي في المنصة."""
+    import secrets
+    if uid == user["id"]:
+        raise HTTPException(400, "غيّر كلمة مرورك من صفحة الإعدادات")
+    u = q1("SELECT email FROM users WHERE id=?", (uid,))
+    if not u:
+        raise HTTPException(404, "المستخدم غير موجود")
+    temp = secrets.token_urlsafe(9) + "7a"
+    with tx() as c:
+        c.execute("UPDATE users SET password_hash=?, must_change_password=1, token_version=token_version+1 WHERE id=?", (hash_password(temp), uid))
+    clear_login_failures(u["email"])
+    audit(user["id"], "user.password_reset", f"user:{uid}")
+    return {"temporary_password": temp, "message": "سلّمها لصاحب الحساب بوسيلة آمنة بعد التأكد من هويته. لن تظهر مرة أخرى."}
 
 
 class OrgIn(BaseModel):

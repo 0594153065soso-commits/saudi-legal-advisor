@@ -13,6 +13,7 @@ docker run -d -p 8000:8000 -v /srv/legal-data:/data --env-file .env.production l
 ## المهام المجدولة
 - يومياً: `python scripts/purge_expired_files.py`
 - يومياً: `python scripts/backup.py /srv/backups` ثم نسخ الملف إلى تخزين خارجي مشفر.
+- يومياً: `python scripts/collect.py recheck-held`، ثم إعادة تشغيل الخادم إن أدخل نصاً.
 
 ## النسخ الاحتياطي
 `scripts/backup.py` يأخذ نسخة متسقة من SQLite أثناء التشغيل (`sqlite3.backup`) ويفحص سلامتها، ثم يحزمها مع مجلد الملفات المشفرة في `backup-<timestamp>.tar.gz`.
@@ -22,8 +23,10 @@ docker run -d -p 8000:8000 -v /srv/legal-data:/data --env-file .env.production l
 ```bash
 systemctl stop legal-advisor        # أو docker stop
 tar -xzf backup-<timestamp>.tar.gz -C /tmp/restore
+# ملفا -wal و-shm من القاعدة القديمة يفسدان القاعدة المستعادة إن بقيا بجانبها، فانقلها كلها جانباً ولا تحذفها
+mkdir -p /srv/before-restore && mv $DATABASE_PATH $DATABASE_PATH-wal $DATABASE_PATH-shm /srv/before-restore/ 2>/dev/null
 cp /tmp/restore/app.db $DATABASE_PATH
-rm -rf $STORAGE_DIR && cp -r /tmp/restore/files $STORAGE_DIR
+mv $STORAGE_DIR /srv/before-restore/files && cp -r /tmp/restore/files $STORAGE_DIR
 systemctl start legal-advisor
 curl -s https://<host>/api/health
 ```

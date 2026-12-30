@@ -30,3 +30,47 @@ jobs:
         run: python -m pytest -q -rs
       - name: مجموعة التقييم القانونية (هيكلية)
         run: python scripts/run_eval.py --strict-structure
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: بناء صورة الإنتاج
+        run: docker build -t legal-advisor .
+      - name: تشغيلها بوضع الإنتاج وفحصها
+        run: |
+          key=$(docker run --rm legal-advisor python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+          docker run -d --name app -p 8000:8000 -e JWT_SECRET="$(openssl rand -hex 32)" -e FILE_ENCRYPTION_KEY="$key" legal-advisor
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8000/api/health && break || sleep 1; done
+          curl -fsSI http://127.0.0.1:8000/ | grep -i strict-transport-security
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/openapi.json)" = 404
+          curl -fsS -H 'content-type: application/json' -d '{"email":"ci@example.com","password":"Passw0rd1234","display_name":"ci","accept_terms":true}' http://127.0.0.1:8000/api/auth/register > /dev/null
+          docker exec app python scripts/backup.py /data/backups
+          docker exec app python scripts/collect.py --help > /dev/null
+          docker restart app && sleep 3
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8000/api/health && break || sleep 1; done
+          curl -fsS -H 'content-type: application/json' -d '{"email":"ci@example.com","password":"Passw0rd1234"}' http://127.0.0.1:8000/api/auth/login > /dev/null
+      - if: failure()
+        run: docker logs app
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: التثبيت
+        run: |
+          pip install -r requirements.lock
+          npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: فحص الواجهة على عرض الجوال والحاسوب
+        env:
+          ADMIN_EMAIL: admin@ci.example.com
+          ADMIN_PASSWORD: AdminPass1234
+          RATE_LIMIT_PER_MINUTE: "5000"
+        run: |
+          uvicorn app.main:app --port 8000 --log-level warning &
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8000/api/health && break || sleep 1; done
+          node tests/browser/launch.cjs http://127.0.0.1:8000

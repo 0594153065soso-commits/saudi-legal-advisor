@@ -1,10 +1,10 @@
 """محرك التحليل الموثق (RAG): تصنيف المجال، أسئلة المتابعة، فصل الوقائع، الاسترجاع، التوليد، التحقق من الاستشهادات."""
-import hashlib
+import hmac
 import json
 import re
 from collections import Counter
 
-from . import amended, arabic, article_guide, competence, library, plain_speech
+from . import amended, arabic, article_guide, competence, library, newer, plain_speech
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -210,6 +210,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         "last_internal_review_at": row["last_internal_review_at"], "source_name": row["source_name"],
         "is_demo": bool(row["is_demo"]), "approval_mode": row["approval_mode"],
         "approval_label": approval_label(row["approval_mode"]),
+        "newer": newer.of(row["official_url"], row["label"], row["text"]),
     }, None
 
 
@@ -567,6 +568,8 @@ def run_analysis(case: dict, user: dict) -> dict:
         result["unverified_status_notice"] = (". ".join(approval_label(m) for m in warned) + ". حالة نفاذ هذه النصوص غير محسومة، فلا نعدّها نافذة: "
                                               + "، ".join(sorted({lt["document_title"] for lt in legal_texts if lt.get("approval_mode") in WARNED_KINDS})) + ". قد يكون النص عُدّل أو أُلغي بعد نشره؛ "
                                     "تأكد من نسخته الحالية من الجهة الرسمية قبل أن تبني عليه أي إجراء.")
+    if note := newer.notice(legal_texts):
+        result["newer_notice"] = note
     if only_unsettled(legal_texts):
         result["sole_unsettled_basis"] = True
         result["summary"] += " كل النصوص التي وجدناها من وثائق غير محسومة النفاذ، فلا نثبت بها وحدها حكماً نافذاً."
@@ -708,7 +711,7 @@ def _next_steps(domains, facts) -> list[str]:
 def _audit(user, case, retrieved, cited, rejected, model, outcome):
     with tx() as c:
         c.execute("INSERT INTO answer_audit(user_id, case_id, kind, question_sha256, retrieved, cited, rejected_citations, model, outcome) VALUES (?,?,?,?,?,?,?,?,?)",
-                  (user["id"], case["id"], "analysis", hashlib.sha256(case["description"].encode()).hexdigest(),
+                  (user["id"], case["id"], "analysis", hmac.new(settings.jwt_secret.encode(), case["description"].encode(), "sha256").hexdigest(),
                    json.dumps([{"article_id": r["id"], "document_id": r["document_id"], "version_id": r["version_id"], "score": r["score"]} for r in retrieved]),
                    json.dumps([{"article_id": x["article_id"], "version_id": x["version_id"]} for x in cited]),
                    json.dumps(rejected, ensure_ascii=False), model, outcome))

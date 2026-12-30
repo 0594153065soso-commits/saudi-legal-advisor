@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import os
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -37,6 +38,16 @@ PERMISSIONS: dict[str, set[str]] = {
 
 def has_perm(role: str, perm: str) -> bool:
     return perm in PERMISSIONS.get(role, set())
+
+
+def user_perms(user: dict) -> set[str]:
+    """صلاحيات الدور وما تضيفه الباقة."""
+    perms = PERMISSIONS.get(user["role"], set())
+    if "case.own" in perms and "compare.use" not in perms:
+        plan = q1("SELECT can_compare FROM plans WHERE code=?", (user["plan_code"],))
+        if settings.personal_use or (plan and plan["can_compare"]):
+            return perms | {"compare.use"}
+    return perms
 
 
 # ---------- كلمات المرور (scrypt) ----------
@@ -96,7 +107,8 @@ def totp_verify(secret: str, code: str, last_step: int | None, now: float | None
 # ---------- الرموز JWT ----------
 def make_token(user_id: int, role: str, mfa: bool = False) -> str:
     now = datetime.now(timezone.utc)
-    payload = {"sub": str(user_id), "role": role, "mfa": bool(mfa), "iat": now, "exp": now + timedelta(hours=12)}
+    version = q1("SELECT token_version FROM users WHERE id=?", (user_id,))["token_version"]
+    payload = {"sub": str(user_id), "role": role, "mfa": bool(mfa), "tv": version, "iat": now, "exp": now + timedelta(hours=12)}
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
 
 
@@ -112,9 +124,13 @@ def optional_user(request: Request) -> dict | None:
         data = _decode(auth[7:])
     except jwt.PyJWTError:
         raise HTTPException(401, "انتهت الجلسة أو الرمز غير صالح. سجّل الدخول مرة أخرى.")
-    row = q1("SELECT id, email, display_name, role, org_id, plan_code, is_active, mfa_enabled FROM users WHERE id=?", (int(data["sub"]),))
+    row = q1("SELECT id, email, display_name, role, org_id, plan_code, is_active, mfa_enabled, token_version, must_change_password FROM users WHERE id=?", (int(data["sub"]),))
     if not row or not row["is_active"]:
         raise HTTPException(401, "الحساب غير موجود أو معطّل")
+    if data.get("tv", 0) != row["token_version"]:
+        raise HTTPException(401, "انتهت هذه الجلسة. سجّل الدخول مرة أخرى.")
+    if row["must_change_password"] and request.url.path not in ("/api/me", "/api/me/password"):
+        raise HTTPException(403, "كلمة مرورك مؤقتة. غيّرها من صفحة الإعدادات أولاً.")
     u = dict(row)
     u["_mfa_session"] = bool(data.get("mfa"))
     return u
@@ -128,7 +144,7 @@ def current_user(user: dict | None = Depends(optional_user)) -> dict:
 
 def require(perm: str):
     def dep(user: dict = Depends(current_user)) -> dict:
-        if not has_perm(user["role"], perm):
+        if perm not in user_perms(user):
             raise HTTPException(403, "ليست لديك صلاحية لهذا الإجراء")
         if settings.require_mfa_for_staff and perm not in END_USER_PERMS and user["role"] in STAFF_ROLES and not (user.get("_mfa_session") and user.get("mfa_enabled")):
             raise HTTPException(403, "فعّل التحقق بخطوتين وسجّل الدخول به قبل استخدام صلاحيات الإدارة (الإعدادات ← التحقق بخطوتين)")
@@ -141,8 +157,38 @@ def audit(actor_id: int | None, action: str, target: str, details: str = ""):
         c.execute("INSERT INTO audit_log(actor_id, action, target, details) VALUES (?,?,?,?)", (actor_id, action, target, details[:500]))
 
 
+# ---------- قفل محاولات الدخول ----------
+MAX_LOGIN_FAILURES = 10
+LOGIN_LOCK_SECONDS = 15 * 60
+
+
+def _email_key(email: str) -> str:
+    return hmac.new(settings.jwt_secret.encode(), email.encode(), hashlib.sha256).hexdigest()
+
+
+def check_login_allowed(email: str) -> None:
+    row = q1("SELECT failures, last_at FROM login_failures WHERE email_hash=?", (_email_key(email),))
+    if row and row["failures"] >= MAX_LOGIN_FAILURES and time.time() - row["last_at"] < LOGIN_LOCK_SECONDS:
+        raise HTTPException(429, "محاولات دخول كثيرة غير صحيحة. حاول بعد 15 دقيقة.")
+
+
+def record_login_failure(email: str) -> None:
+    now = int(time.time())
+    with tx() as c:
+        c.execute("DELETE FROM login_failures WHERE last_at < ?", (now - LOGIN_LOCK_SECONDS,))
+        c.execute("INSERT INTO login_failures(email_hash, failures, last_at) VALUES (?,1,?) "
+                  "ON CONFLICT(email_hash) DO UPDATE SET failures=failures+1, last_at=excluded.last_at", (_email_key(email), now))
+
+
+def clear_login_failures(email: str) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM login_failures WHERE email_hash=?", (_email_key(email),))
+
+
 # ---------- تحديد المعدل (في الذاكرة؛ استبدله بـ Redis عند تعدد الخوادم) ----------
 _hits: dict[str, deque] = defaultdict(deque)
+_hits_lock = threading.Lock()
+_swept = 0.0
 
 
 def _db_hit(key: str, now: float) -> int:
@@ -166,12 +212,18 @@ def rate_limit(request: Request):
         if _db_hit(key, now) > settings.rate_limit_per_minute:
             raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
         return
-    dq = _hits[key]
-    while dq and now - dq[0] > 60:
-        dq.popleft()
-    if len(dq) >= settings.rate_limit_per_minute:
-        raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
-    dq.append(now)
+    global _swept
+    with _hits_lock:
+        if len(_hits) > 2000 and now - _swept > 60:  # عناوين لم تعد نشطة
+            _swept = now
+            for k in [k for k, v in _hits.items() if not v or now - v[-1] > 60]:
+                del _hits[k]
+        dq = _hits[key]
+        while dq and now - dq[0] > 60:
+            dq.popleft()
+        if len(dq) >= settings.rate_limit_per_minute:
+            raise HTTPException(429, "طلبات كثيرة خلال وقت قصير. حاول بعد دقيقة.")
+        dq.append(now)
 
 
 def reset_rate_limits():

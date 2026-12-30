@@ -38,7 +38,7 @@ def entry(label, old, new, change="text", amendment=None):
 
 BATCH = {"batch": "تجربة", "report": "r", "approved_on": "2026-01-01", "approval": "موافقة.",
          "articles": [entry("المادة (2)", OLD, NEW), entry("المادة (3)", HEAD_OLD, HEAD_OLD, "heading_only", "المشرف ومساعدوه")],
-         "replaced": [{"law": GONE, "url": URL2, "replaced_on": "2026-01-01", "evidence": "حل محله نظام أحدث.", "sources": []}]}
+         "replaced": [{"law": GONE, "url": URL2, "replaced_on": "2026-01-01", "evidence": "حل محله نظام أحدث.", "start_source": URL, "sources": []}]}
 
 
 @pytest.fixture(scope="module")
@@ -104,3 +104,56 @@ def test_real_batch_is_what_the_owner_approved():
     assert all(legal_registry.REPLACED_FROM[r["url"]] == r["replaced_on"] for r in b["replaced"])
     new = b["replaced"][0]["by_url"]  # النظام الذي حل محله: هدف جمع، ويُعرض بتنبيه حالته لا على أنه نافذ
     assert new in legal_registry.GAZETTE_WITH_WARNING and any(t["official_url"] == new for t in legal_registry.TARGETS)
+
+
+def test_a_visible_article_is_replaced_only_by_the_words_of_the_register(client, monkeypatch):
+    from app import newer
+    title, url = "نظام اصطناعي للمناطيد", URL.replace("ad/1", "af/1")
+    old, new = "يقود المنطاد الفيروزي ربان واحد.", "يقود المنطاد الفيروزي ربانان اثنان."
+    doc = collect(title, url, [item("المادة الأولى", "يسري هذا النظام على المناطيد."), item("المادة الثانية", old)])
+    one = {**entry("المادة (2)", old, new), "law": title, "url": url, "in_place": True}
+    batch = {**BATCH, "articles": [one], "replaced": []}
+    monkeypatch.setattr(adoption, "load", lambda _: batch)
+    monkeypatch.setattr(newer, "ENTRIES", [])
+    with pytest.raises(adoption.Mismatch):  # لا يرد نصه في سجل أم القرى
+        adoption.run("x")
+    monkeypatch.setattr(newer, "ENTRIES", [{**one, "source": "u"}])
+    monkeypatch.setattr(adoption, "load", lambda _: {**batch, "approved_on": None})
+    waiting = adoption.run("x", apply=True)
+    assert waiting["applied"] is False and waiting["waiting_for_owner"] and waiting["articles"] == [f"{title}، المادة (2)"]
+    text = lambda: client.get(f"/api/library/documents/{doc}").json()["articles"][1]["text"]
+    assert text() == old
+    monkeypatch.setattr(adoption, "load", lambda _: batch)
+    assert adoption.run("x", apply=True)["applied"] and text() == new
+
+
+def test_second_batch_waits_for_the_owner_and_copies_the_register():
+    from app import newer
+    b = adoption.load("batch2")
+    assert all(any(e["url"] == a["url"] and e["label"] == a["label"] and e["new_text"] == a["new_text"] and e["change"] == "text" for e in newer.ENTRIES)
+               for a in b["articles"]) and b["articles"]
+    whole = {e["url"]: e["effective_on"] for e in newer.ENTRIES if e["change"] == "replaced"}
+    assert {s["url"]: s["on"] for s in b["swaps"]} == whole
+    urls = {t["official_url"] for t in legal_registry.TARGETS}
+    assert all(u in urls for s in b["swaps"] for u in s["by_urls"])
+    # لا يخرج نظام من الإجابات ولا يدخلها بديله قبل إثبات تاريخ نفاذ البديل من مصدر رسمي
+    assert all(s["start_source"] is None for s in b["swaps"])
+    assert not any(s["url"] in legal_registry.REPLACED_FROM for s in b["swaps"])
+    assert not any(u in legal_registry.GAZETTE_WITH_WARNING or u in legal_registry.GAZETTE_STARTS for s in b["swaps"] for u in s["by_urls"])
+
+
+def test_swaps_take_effect_only_when_approved_and_officially_dated():
+    s = {"url": "old", "on": "2027-01-02", "by_urls": ["new"], "proof": "دليل", "start_source": "https://www.uqn.gov.sa/x"}
+    out, starts, warned = {}, {}, set()
+    legal_registry.apply_swaps({"approved_on": None, "swaps": [s]}, out, starts, warned)
+    assert not out and not starts and not warned
+    legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [{**s, "start_source": None}]}, out, starts, warned)
+    assert not out and not starts and not warned  # التاريخ محسوب لا مثبت
+    legal_registry.apply_swaps({"approved_on": "2026-12-31", "swaps": [s]}, out, starts, warned)
+    assert out == {"old": "2027-01-02"} and starts == {"new": ("2027-01-02", "دليل")} and warned == {"new"}
+
+
+def test_two_backups_in_one_second_keep_both(client, monkeypatch):
+    monkeypatch.setattr(adoption.library, "now_iso", lambda: "2026-01-02T03:04:05Z")
+    a, b = adoption.backup(), adoption.backup()
+    assert a != b and a.is_file() and b.is_file()

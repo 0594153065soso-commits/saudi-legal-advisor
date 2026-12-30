@@ -9,7 +9,13 @@
 | POST | `/api/auth/register` | الحساب |
 | POST | `/api/auth/login` | الحساب |
 | GET | `/api/me` | الحساب |
-| DELETE | `/api/me` | الحساب |
+| POST | `/api/me/delete` | الحساب (يطلب كلمة المرور) |
+| POST | `/api/me/password` | الحساب |
+| POST | `/api/me/logout-all` | الحساب |
+| POST | `/api/me/mfa/setup` | الحساب |
+| POST | `/api/me/mfa/enable` | الحساب |
+| POST | `/api/me/mfa/disable` | الحساب |
+| POST | `/api/me/mfa/recovery-codes` | الحساب |
 | PUT | `/api/me/interests` | الحساب |
 | GET | `/api/me/export` | الحساب |
 | GET | `/api/meta` | المكتبة والمحتوى العام |
@@ -45,6 +51,9 @@
 | POST | `/api/analyses/{aid}/notes` | القضايا والتحليل |
 | POST | `/api/analyses/{aid}/citation-reports` | القضايا والتحليل |
 | POST | `/api/analyses/{aid}/share` | القضايا والتحليل |
+| DELETE | `/api/analyses/{aid}/share` | القضايا والتحليل |
+| POST | `/api/cases/{case_id}/consent` | القضايا والتحليل |
+| POST | `/api/cases/{case_id}/role` | القضايا والتحليل |
 | GET | `/api/shared/{token}` | القضايا والتحليل |
 | GET | `/api/admin/sources` | الإدارة |
 | POST | `/api/admin/sources` | الإدارة |
@@ -71,7 +80,21 @@
 | POST | `/api/admin/organizations` | الإدارة |
 | PATCH | `/api/admin/plans/{code}` | الإدارة |
 | POST | `/api/admin/domains` | الإدارة |
+| POST | `/api/admin/users/{uid}/reset-password` | الإدارة |
+| GET | `/api/admin/readiness` | الإدارة |
+| POST | `/api/feedback/preview`، `/api/feedback` | مستخدم مسجل، و`PILOT_MODE` مفعّل |
+| GET, DELETE | `/api/admin/pilot`، `/api/admin/pilot.csv`، `/api/admin/pilot/{id}` | الإدارة |
+| GET | `/api/admin/library-status` | الإدارة |
+| GET | `/api/admin/llm-usage` | الإدارة |
+| GET | `/api/admin/explanations` | الإدارة |
+| POST | `/api/admin/explanations/{eid}` | الإدارة |
+| GET | `/api/admin/versions/{vid}` | الإدارة |
+| GET | `/api/admin/versions/{vid}/original` | الإدارة |
+| POST | `/api/admin/versions/{vid}/extraction` | الإدارة |
+| POST | `/api/admin/documents/{doc_id}/official-check` | الإدارة |
 | GET | `/api/health` |  |
+
+**تنبيه التعديلات:** نتائج البحث والاستشهادات تحمل `newer`، والوثيقة `newer` لكل مادة و`newer_added` و`newer_document`، والتحليل `newer_notice`. فيها ما صدر ولم يدخل النص، ونصه الرسمي ورابطه.
 
 ## الحصر المرحلي وجمع المصادر (المرحلة الأولى)
 | الطريقة | المسار | الصلاحية | الوصف |
