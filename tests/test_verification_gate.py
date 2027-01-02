@@ -81,3 +81,44 @@ def test_unattributed_drops_only_the_unsupported_citation(client, monkeypatch):
 def test_malformed_unattributed_is_dropped_without_error(client, monkeypatch, junk):
     res = _analyze(client, monkeypatch, _Liar(unattributed=lambda p: junk))
     assert res["status"] == "answered" and res["parties"]["unattributed"] == []
+
+
+@pytest.mark.parametrize("aid", [LIE, {"k": LIE}, [LIE], float("inf"), None])
+def test_provider_text_in_the_article_id_is_not_kept(client, monkeypatch, aid):
+    """رقم المادة حقل يكتبه المزود أيضاً، فلا يُحفظ في سجل الرفض إلا رقماً."""
+    class Liar(_Liar):
+        def generate(self, bundle):
+            out = super().generate(bundle)
+            return {**out, "legal_texts": out["legal_texts"] + [{"article_id": aid, "quote": QUOTE}]}
+    monkeypatch.setattr(analysis, "get_provider", lambda: Liar(unattributed=lambda p: [{"text": "نص", "citations": [{"article_id": aid, "quote": QUOTE}]}]))
+    h, _ = make_user(client, plan="pro")
+    res = analyze(client, h, new_case(client, h, LABOR, answers={"role": "worker"}))
+    stored = client.get(f"/api/analyses/{res['analysis_id']}", headers=h)
+    assert LIE not in str(res) and LIE not in stored.text
+    assert [r["article_id"] for r in res["rejected_citations"]] == [None, None]
+
+
+@pytest.mark.parametrize("quote", [5, ["نص"], {"a": 1}, None, "", "!!! ✅💰 ؟؟"])
+def test_quote_without_words_is_rejected_without_error(client, monkeypatch, quote):
+    class Liar(_Liar):
+        def generate(self, bundle):
+            out = super().generate(bundle)
+            return {**out, "legal_texts": out["legal_texts"] + [{"article_id": _gratuity(bundle)["id"], "quote": quote}]}
+    res = _analyze(client, monkeypatch, Liar(unattributed=lambda p: [{"text": "نص", "citations": [{"article_id": p["id"], "quote": quote}]}]))
+    assert [t["quote"] for t in res["legal_texts"]] == [QUOTE] and res["parties"]["unattributed"] == []
+
+
+def test_rejection_reason_does_not_repeat_the_providers_words(client, monkeypatch):
+    res = _analyze(client, monkeypatch, _Liar(unattributed=lambda p: [{"text": QUOTE + " مليون", "citations": [{"article_id": p["id"], "quote": QUOTE}]}]))
+    assert res["rejected_citations"] and "مليون" not in str(res)
+
+
+@pytest.mark.parametrize("bad", [{"claims": ["نص"]}, {"claims": None}, {"legal_texts": None}, {"legal_texts": ["نص"]}, {"positions": ["نص"]},
+                                 {"positions": {"user_rights": ["نص"]}}, {"claims": [{"party": ["worker"], "kind": "right", "text": LIE}]},
+                                 {"claims": [{"party": "worker", "kind": ["right"], "text": LIE}]}])
+def test_malformed_output_never_breaks_the_analysis(client, monkeypatch, bad):
+    class Liar(_Liar):
+        def generate(self, bundle):
+            return {**super().generate(bundle), **bad}
+    res = _analyze(client, monkeypatch, Liar())
+    assert res["status"] == "answered" and LIE not in str(res)

@@ -10,7 +10,7 @@ from .config import settings
 from .db import q, q1, rows, tx
 from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
                         questions_for, role_label, role_options)
-from .llm import CONDITION_RX, ExtractiveProvider, _term_alts, attributions, classify_failure, clauses, get_provider
+from .llm import CONDITION_RX, ExtractiveProvider, InvalidModelResponse, _term_alts, attributions, classify_failure, clauses, get_provider
 
 FOREIGN_MSG = ("سؤالك عن دولة أخرى غير المملكة، والمكتبة تضم الأنظمة السعودية وحدها، فلا نجيب عنه منها. "
                "إن كانت الواقعة في المملكة أو كان النزاع أمام جهة سعودية فاذكر ذلك وأعد السؤال.")
@@ -200,7 +200,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
     """يتحقق برمجياً أن المادة موجودة في النسخة المفهرسة المعتمدة وأن الاقتباس موجود حرفياً فيها."""
     try:
         aid = int(cit.get("article_id"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, "معرّف مادة غير صالح"
     if aid not in allowed:
         return None, "المقطع لم يكن ضمن المقاطع المسترجعة"
@@ -219,8 +219,9 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         return None, "الوثيقة غير معتمدة أو ليست الإصدار الحالي"
     if row["legal_status"] in ("draft", "repealed", "expired") or row["doc_type"] == "draft":
         return None, "لا يُستشهد بمشروع أو نص ملغى على أنه نافذ"
-    quote = (cit.get("quote") or "").strip()
-    if not quote or arabic.normalize(quote) not in arabic.normalize(row["text"]):
+    quote = cit.get("quote")
+    quote = quote.strip() if isinstance(quote, str) else ""
+    if not arabic.normalize(quote).strip() or arabic.normalize(quote) not in arabic.normalize(row["text"]):
         return None, "الاقتباس لا يطابق نص المادة المفهرسة"
     return {
         "article_id": aid, "document_id": row["document_id"], "version_id": row["version_id"], "version_no": row["version_no"],
@@ -327,6 +328,22 @@ SUPPORT_AR = "منقول حرفياً من حكم كامل في النص بطر�
 UNSETTLED_AR = "، لكن وثيقته غير محسومة النفاذ، فلا يثبت وحده حكماً نافذاً"
 
 
+def _cited_id(cit: dict) -> int | None:
+    """رقم المادة لسجل الرفض: حقل يكتبه المزود، فلا يُحفظ منه إلا رقم."""
+    return cit["article_id"] if type(cit.get("article_id")) is int else None
+
+
+def _check_shape(gen) -> dict:
+    """مخرجات لا تأخذ الشكل المتفق عليه تُعامل كتعذر المزود، فيعمل البديل الاستخراجي."""
+    positions = gen.get("positions") or {} if isinstance(gen, dict) else None
+    if not isinstance(positions, dict):
+        raise InvalidModelResponse("بنية غير متوقعة")
+    for items in (gen.get("legal_texts", []), gen.get("claims", []), *(v or [] for v in positions.values())):
+        if not isinstance(items, list) or any(not isinstance(i, dict) for i in items):
+            raise InvalidModelResponse("بنية غير متوقعة")
+    return gen
+
+
 def _supported_citations(text: str, citations, allowed: dict, rejected: list, domain: str | None) -> list[dict]:
     """استشهادات النص التي تجتاز الفحص كله: مادة مسترجعة مؤهلة، واقتباس حرفي هو حكم كامل، والنص هو الاقتباس نفسه.
     يمر منها كل نص يُعرض على أنه من الأنظمة، نُسب إلى طرف أم لا."""
@@ -337,7 +354,7 @@ def _supported_citations(text: str, citations, allowed: dict, rejected: list, do
             continue
         v, why = verify_citation(c, allowed)
         if not v:
-            rejected.append({"article_id": c.get("article_id"), "reason": why, "support": "invalid_citation"})
+            rejected.append({"article_id": _cited_id(c), "reason": why, "support": "invalid_citation"})
             continue
         full = q1("SELECT text FROM articles WHERE id=?", (v["article_id"],))["text"]
         if not quote_is_whole_ruling(v["quote"], full):
@@ -346,7 +363,8 @@ def _supported_citations(text: str, citations, allowed: dict, rejected: list, do
             continue
         level, reason = claim_support(text, v["quote"], domain)
         if level != "supported":
-            rejected.append({"article_id": v["article_id"], "reason": reason, "support": level})
+            # ما بين القوسين ألفاظ من النص المرفوض نفسه، فلا تُحفظ
+            rejected.append({"article_id": v["article_id"], "reason": re.sub(r" \([^)]*\)", "", reason), "support": level})
             continue
         good.append(v)
     return good
@@ -371,7 +389,7 @@ def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: st
     parties = ROLES.get(domain or "", {})
     for it in claims or []:
         text, party, kind = str(it.get("text", "")), it.get("party"), it.get("kind")
-        if party not in parties or kind not in ("right", "obligation"):
+        if not isinstance(party, str) or party not in parties or kind not in ("right", "obligation"):
             rejected.append({"article_id": None, "reason": "طرف أو نوع حكم غير معروف", "support": "invalid_party"})
             continue
         good = []
@@ -514,7 +532,7 @@ def run_analysis(case: dict, user: dict) -> dict:
     import time as _time
     t0 = _time.monotonic()
     try:
-        gen = provider.generate(bundle)
+        gen = _check_shape(provider.generate(bundle))
         if getattr(provider, "external", False):
             log_llm_usage(user["id"], provider, "ok", int((_time.monotonic() - t0) * 1000), getattr(provider, "last_usage", {}))
     except Exception as exc:  # noqa: BLE001
@@ -550,7 +568,7 @@ def run_analysis(case: dict, user: dict) -> dict:
             v.update({"full_text": full, "explanation": expl, "explanation_note": note, "explanation_status": status})
             legal_texts.append(v)
         else:
-            rejected.append({"article_id": lt.get("article_id"), "reason": why, "support": "invalid_citation"})
+            rejected.append({"article_id": _cited_id(lt), "reason": why, "support": "invalid_citation"})
     raw_claims = list(gen.get("claims", [])) + _legacy_claims(gen.get("positions"), role, domain, rejected)
     claims = _verify_claims(raw_claims, allowed, rejected, domain)
     unattributed = _verify_unattributed(gen.get("unattributed"), allowed, rejected, domain)
