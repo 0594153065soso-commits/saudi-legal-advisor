@@ -167,9 +167,8 @@ def resolve(key: str) -> dict | None:
         return b and {"title": b["source_title"], "label": "البند خامساً", "quote": b["text"], "url": b["source_url"], "warning": None}
     title, no, phrase = REFS[key]
     want = arabic.normalize(phrase)
-    a = q1(f"""SELECT a.id, a.document_id, a.label, a.text, d.title, d.legal_status, d.official_url FROM documents d JOIN articles a ON a.version_id=d.current_version_id
-              WHERE d.title=? AND a.article_no=? AND d.is_enabled=1 AND d.org_id IS NULL AND d.is_demo=0
-                AND d.legal_status IN ('in_force','amended','unverified') {status_proof.answer_clause()} ORDER BY d.id DESC""", (title, no))
+    a = q1(f"""SELECT a.id, a.document_id, a.label, a.text, d.title, d.legal_status, d.official_url FROM documents d JOIN articles a ON a.version_id=d.current_version_id LEFT JOIN sources s ON s.id=d.source_id
+              WHERE d.title=? AND a.article_no=? AND d.org_id IS NULL AND d.is_demo=0 AND {library.answer_clause()} ORDER BY d.id DESC""", (title, no))
     if not a or want not in arabic.normalize(a["text"]):
         return None
     a = status_proof.settle(dict(a))
@@ -342,8 +341,12 @@ def _result(outcome: str, title: str, service: str | None = None, court: str | N
         refs = [resolve(k) for k in keys]
         if all(refs):
             shown.append({"text": text, "refs": refs})
-        elif "سقطت معلومة" not in " ".join(gaps):
-            gaps.append("سقطت معلومة أو أكثر من هذا المسار لأننا لم نجد نصها النافذ في المكتبة.")
+        else:
+            where = "، و".join(dict.fromkeys(f"{REFS[k][0]} (المادة {REFS[k][1]})" for k, r in zip(keys, refs) if not r and k in REFS))
+            gap = f"في {where} حكم قد يلزمك قبل التقديم، ولم نعرضه لأننا لم نتحقق من أن نصه هو الساري. اطلع عليه أو اسأل الجهة." if where else \
+                "سقطت معلومة أو أكثر من هذا المسار لأننا لم نجد نصها النافذ في المكتبة."
+            if gap not in gaps:
+                gaps.append(gap)
     steps = services_guide.detail(service) if service else None
     if service and not steps:
         gaps.append("خطوات التقديم غير متاحة الآن في الدليل، فلا نعرض لك خطوات غير موثقة. ابدأ من موقع ناجز الرسمي.")

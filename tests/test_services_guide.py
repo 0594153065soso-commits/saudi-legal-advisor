@@ -252,7 +252,7 @@ def test_money_claims_do_not_all_take_the_same_path(laws, codes, outcome, court,
 def test_every_path_is_fully_grounded(laws):
     for answers in PATHS:
         r = route.decide(answers)
-        assert r["outcome"] != "unverified_basis" and not any("سقطت" in g for g in r["gaps"]), answers
+        assert r["outcome"] != "unverified_basis" and not any("لم نتحقق من أن نصه هو الساري" in g for g in r["gaps"]), answers
         assert all(p["refs"] and all(x["quote"] and x["title"] for x in p["refs"]) for p in r["points"])
         assert r["points"] or r["gaps"]
 
@@ -267,7 +267,7 @@ def test_no_route_without_its_legal_basis(laws):
         c.execute("UPDATE documents SET legal_status='in_force' WHERE id=?", (doc,))
         c.execute("UPDATE articles SET text='نص آخر' WHERE version_id=? AND article_no=18", (version,))
     r = decide("cheque", "recent", "person")
-    assert r["outcome"] == "enforcement" and any("سقطت" in g for g in r["gaps"])
+    assert r["outcome"] == "enforcement" and any("لم نتحقق من أن نصه هو الساري" in g for g in r["gaps"])
     assert not any("بدأت إجراءات التنفيذ الجبري" in p["text"] for p in r["points"])
 
 
@@ -276,7 +276,7 @@ def test_point_falls_when_its_law_is_unsettled(laws):
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='unverified' WHERE id=?", (laws[route.ENF_REG][0],))
     got = decide("cheque", "recent", "company")
-    assert not any("أخطرها" in p["text"] for p in got["points"]) and any("سقطت معلومة" in g for g in got["gaps"])
+    assert not any("أخطرها" in p["text"] for p in got["points"]) and any("لم نتحقق من أن نصه هو الساري" in g for g in got["gaps"])
 
 
 def test_old_paper_note_exception_ends(laws, on):

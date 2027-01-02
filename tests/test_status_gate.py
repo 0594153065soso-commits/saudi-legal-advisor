@@ -162,3 +162,45 @@ def test_recorded_proofs_are_complete_and_independent():
         assert hosts[0] != hosts[1] and all(h.endswith((".gov.sa", "cma.org.sa")) for h in hosts), e["url"]
         assert all(len(e[k]) == 64 for k in ("text_sha256", "second_sha256")), e["url"]
         assert e["quote"] and e["authority"] and "2026-12-01" < e["checked_on"] < "2027-12-31"
+
+
+def test_saved_report_says_when_its_basis_is_no_longer_settled(docs, client, user):
+    """تقرير حُفظ ثم سقط إثبات وثيقته: يُعرض بتنبيه، ولا يُنشأ له رابط مشاركة، والرابط السابق يحمل التنبيه."""
+    docs("auto_consolidated", "in_force")
+    h, _ = user
+    aid = analyze_case(client, h, new_case(client, h, TEXT, "labor", {"role": "worker"}))["analysis_id"]
+    assert "outdated_notice" not in client.get(f"/api/analyses/{aid}", headers=h).json()["result"]
+    token = client.post(f"/api/analyses/{aid}/share", headers=h).json()["token"]
+    docs("auto_consolidated", "unverified")
+    assert "أعد التحليل" in client.get(f"/api/analyses/{aid}", headers=h).json()["result"]["outdated_notice"]
+    assert "أعد التحليل" in client.get(f"/api/shared/{token}").json()["result"]["outdated_notice"]
+    assert client.post(f"/api/analyses/{aid}/share", headers=h).status_code == 409
+
+
+def test_organisation_policy_is_not_called_an_unused_official_text(docs):
+    docs("auto_gazette", "unverified")
+    doc = analysis.held_sources(TEXT, ["labor"])[0]["document_id"]
+    with tx() as c:
+        org = c.execute("INSERT INTO organizations(name, kind) VALUES ('شركة', 'company')").lastrowid
+        c.execute("UPDATE documents SET org_id=? WHERE id=?", (org, doc))
+    library._INDEX.invalidate()
+    try:
+        assert doc in {r["document_id"] for r in analysis.retrieve(TEXT, ["labor"], org)}
+        assert doc not in {h["document_id"] for h in analysis.held_sources(TEXT, ["labor"], org)}
+    finally:
+        with tx() as c:
+            c.execute("UPDATE documents SET org_id=NULL WHERE id=?", (doc,))
+            c.execute("DELETE FROM organizations WHERE id=?", (org,))
+
+
+def test_same_file_with_changed_text_loses_its_proof(docs, monkeypatch):
+    docs("auto_consolidated", "unverified")
+    doc = analysis.search_page("مكافأة نهاية الخدمة")[0]["document_id"]
+    with tx() as c:
+        c.execute("UPDATE document_versions SET original_sha256='f' WHERE id=(SELECT current_version_id FROM documents WHERE id=?)", (doc,))
+    try:
+        prove(monkeypatch, doc, text_sha256="0" * 64, original_sha256="f")
+        assert doc not in status_proof.proven()
+    finally:
+        with tx() as c:
+            c.execute("UPDATE document_versions SET original_sha256=NULL WHERE original_sha256='f'")

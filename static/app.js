@@ -470,6 +470,7 @@ function analysisView(full, opts = {}) {
   if (res.demo_data_used) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), "هذا التحليل استند إلى «بيانات تجريبية» مصاغة لاختبار المنصة، وليست نصوصاً نظامية رسمية. لا تعتمد عليها في أي قرار."));
   if (res.newer_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.newer_notice));
   if (res.unverified_status_notice) out.push(h("div", { class: "notice warn" }, h("strong", {}, "تنبيه: "), res.unverified_status_notice));
+  if (res.outdated_notice) out.push(h("div", { class: "notice warn" }, res.outdated_notice));
   if (res.held_sources) out.push(h("div", { class: "notice warn" }, h("p", {}, res.held_notice), h("ul", {}, res.held_sources.map((x) => h("li", {}, h("a", { href: `#/doc/${x.document_id}?article=${x.article_id}` }, x.title, " — ", x.label))))));
   if (res.flags && res.flags.urgent) out.push(h("div", { class: "notice bad" }, h("strong", {}, "قد تكون قضيتك عاجلة: "), "ذكرتَ مهلة أو موعداً أو إجراءً قريباً. ننصح بمراجعة محامٍ مرخص أو الجهة المختصة فوراً وعدم انتظار أي خطوة أخرى."));
   if (res.external_ai_notice) out.push(h("div", { class: "notice" }, res.external_ai_notice));

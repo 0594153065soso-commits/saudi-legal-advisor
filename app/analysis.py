@@ -468,10 +468,12 @@ HELD_NOTICE = ("أقرب نص رسمي وجدناه لسؤالك من وثيقة
 def held_sources(query_text: str, domains: list[str], org_id: int | None = None) -> list[dict]:
     """نصوص حُجبت عن الجواب لأن حالتها غير مثبتة، حين تكون هي الأقرب إلى السؤال: يُدل عليها السائل ولا تُخفى عنه."""
     found = retrieve(query_text, domains, org_id, answers=False)[:5]
-    if not found or not is_unsettled(found[0]):
+    held = {r["id"] for r in q(f"""SELECT d.id FROM documents d WHERE d.org_id IS NULL AND d.id IN ({','.join(str(r['document_id']) for r in found)})
+                                   AND NOT (1=1{status_proof.answer_clause()})""")}
+    if not found or found[0]["document_id"] not in held:
         return []
     return [{"document_id": r["document_id"], "article_id": r["id"], "title": r["title"], "label": r["label"], "official_url": r["official_url"]}
-            for r in found if is_unsettled(r)][:3]
+            for r in found if r["document_id"] in held][:3]
 
 
 def search_page(text: str, limit: int = 10, org_id: int | None = None, **filters) -> list[dict]:

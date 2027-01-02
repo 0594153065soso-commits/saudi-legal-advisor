@@ -1,7 +1,7 @@
 """إثبات حالة النفاذ من مصدر رسمي ثانٍ (app/adoptions/status.json).
 
 الوثيقة التي لم يحسم مصدرها حالتها (unverified) لا تدخل الإجابات إلا إذا أثبت مصدر رسمي آخر أنها النص الساري،
-ويُسجل رابطه وتاريخه وبصمته. الإثبات مربوط ببصمة النص أو الملف الذي قورن، فلا ينتقل إلى نص غيره.
+ويُسجل رابطه وتاريخه وبصمته. الإثبات مربوط ببصمة النص الذي قورن، فلا ينتقل إلى نص غيره ولو استُخرج من الملف نفسه.
 يُطبق وقت القراءة: لا يغيّر صفوف المكتبة، فلا يحتاج تحديث البرنامج إلى تعديل بياناتها."""
 import json
 from datetime import datetime, timedelta, timezone
@@ -25,12 +25,12 @@ def proven() -> dict[int, dict]:
     if not ENTRIES:
         return {}
     out = {}
-    for r in q(f"""SELECT d.id, d.official_url, v.sha256, v.original_sha256 FROM documents d JOIN document_versions v ON v.id=d.current_version_id
+    for r in q(f"""SELECT d.id, d.official_url, v.sha256 FROM documents d JOIN document_versions v ON v.id=d.current_version_id
                    WHERE d.org_id IS NULL AND d.legal_status='unverified' AND d.official_url IN ({','.join('?' * len(ENTRIES))})""", list(ENTRIES)):
         e = ENTRIES[r["official_url"]]
         if e.get("valid_until") and today() >= e["valid_until"]:  # يوم يبدأ العمل بما حل محلها
             continue
-        if r["sha256"] == e["text_sha256"] or (e["original_sha256"] and r["original_sha256"] == e["original_sha256"]):
+        if r["sha256"] == e["text_sha256"]:
             out[r["id"]] = e
     return out
 

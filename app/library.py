@@ -408,7 +408,7 @@ def eligibility_clause(strict: bool | None = None) -> str:
         base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND (s.status='active' OR (d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated','auto_ocr') AND s.status='needs_review'))"
                  " AND d.official_url IS NOT NULL"
                  " AND ((d.legal_status IN ('in_force','amended') AND d.status_verified_at IS NOT NULL)"
-                 # قرار المالك D14: نصوص أم القرى المحددة تُستخدم مع تنبيه ظاهر رغم أن حالتها الحالية غير متحقق منها
+                 # نصوص رسمية لم تُحسم حالتها: للبحث بتنبيه ظاهر، ولا تدخل الإجابات إلا بإثبات (answer_clause)
                  " OR (d.approval_mode IN ('auto_gazette','auto_consolidated','auto_ocr') AND d.legal_status='unverified'))))")
     return base
 
@@ -416,6 +416,13 @@ def eligibility_clause(strict: bool | None = None) -> str:
 def answer_clause(strict: bool | None = None) -> str:
     """شرط دخول الوثيقة في الإجابات والاستشهاد: أهليتها للبحث، وحالة نفاذ مثبتة (app/status_proof.py)."""
     return eligibility_clause(strict) + status_proof.answer_clause()
+
+
+def not_settled_now(article_ids: list[int]) -> list[str]:
+    """أسماء الوثائق التي لم تعد تصلح سنداً لجواب من بين مواد استُشهد بها سابقاً: لم تُثبت حالتها، أو انتهت، أو أُلغيت."""
+    ids = ",".join(str(int(i)) for i in article_ids)
+    return [r["title"] for r in q(f"""SELECT DISTINCT d.title FROM articles a JOIN document_versions v ON v.id=a.version_id JOIN documents d ON d.id=v.document_id
+                                      LEFT JOIN sources s ON s.id=d.source_id WHERE a.id IN ({ids}) AND COALESCE(({answer_clause()}), 0)=0""")]
 
 
 def _eligible_filter(include_unapproved: bool, org_id: int | None, include_drafts: bool, answers: bool = False) -> tuple[str, list]:
