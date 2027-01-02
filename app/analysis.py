@@ -10,7 +10,7 @@ from .config import settings
 from .db import q, q1, rows, tx
 from .knowledge import (DOC_CHECKLIST, GENERIC_OPTIONS, ROLE_QUESTION, ROLE_UNKNOWN, ROLES, URGENT_RX, counter_role,
                         questions_for, role_label, role_options)
-from .llm import CONDITION_RX, _term_alts, attributions, clauses, get_provider
+from .llm import CONDITION_RX, ExtractiveProvider, InvalidModelResponse, _term_alts, attributions, classify_failure, clauses, get_provider
 
 FOREIGN_MSG = ("سؤالك عن دولة أخرى غير المملكة، والمكتبة تضم الأنظمة السعودية وحدها، فلا نجيب عنه منها. "
                "إن كانت الواقعة في المملكة أو كان النزاع أمام جهة سعودية فاذكر ذلك وأعد السؤال.")
@@ -200,7 +200,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
     """يتحقق برمجياً أن المادة موجودة في النسخة المفهرسة المعتمدة وأن الاقتباس موجود حرفياً فيها."""
     try:
         aid = int(cit.get("article_id"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, "معرّف مادة غير صالح"
     if aid not in allowed:
         return None, "المقطع لم يكن ضمن المقاطع المسترجعة"
@@ -219,8 +219,9 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         return None, "الوثيقة غير معتمدة أو ليست الإصدار الحالي"
     if row["legal_status"] in ("draft", "repealed", "expired") or row["doc_type"] == "draft":
         return None, "لا يُستشهد بمشروع أو نص ملغى على أنه نافذ"
-    quote = (cit.get("quote") or "").strip()
-    if not quote or arabic.normalize(quote) not in arabic.normalize(row["text"]):
+    quote = cit.get("quote")
+    quote = quote.strip() if isinstance(quote, str) else ""
+    if not arabic.normalize(quote).strip() or arabic.normalize(quote) not in arabic.normalize(row["text"]):
         return None, "الاقتباس لا يطابق نص المادة المفهرسة"
     return {
         "article_id": aid, "document_id": row["document_id"], "version_id": row["version_id"], "version_no": row["version_no"],
@@ -327,6 +328,60 @@ SUPPORT_AR = "منقول حرفياً من حكم كامل في النص بطر�
 UNSETTLED_AR = "، لكن وثيقته غير محسومة النفاذ، فلا يثبت وحده حكماً نافذاً"
 
 
+def _cited_id(cit: dict) -> int | None:
+    """رقم المادة لسجل الرفض: حقل يكتبه المزود، فلا يُحفظ منه إلا رقم."""
+    return cit["article_id"] if type(cit.get("article_id")) is int else None
+
+
+def _check_shape(gen) -> dict:
+    """مخرجات لا تأخذ الشكل المتفق عليه تُعامل كتعذر المزود، فيعمل البديل الاستخراجي."""
+    positions = gen.get("positions") or {} if isinstance(gen, dict) else None
+    if not isinstance(positions, dict):
+        raise InvalidModelResponse("بنية غير متوقعة")
+    for items in (gen.get("legal_texts", []), gen.get("claims", []), *(v or [] for v in positions.values())):
+        if not isinstance(items, list) or any(not isinstance(i, dict) for i in items):
+            raise InvalidModelResponse("بنية غير متوقعة")
+    return gen
+
+
+def _supported_citations(text: str, citations, allowed: dict, rejected: list, domain: str | None) -> list[dict]:
+    """استشهادات النص التي تجتاز الفحص كله: مادة مسترجعة مؤهلة، واقتباس حرفي هو حكم كامل، والنص هو الاقتباس نفسه.
+    يمر منها كل نص يُعرض على أنه من الأنظمة، نُسب إلى طرف أم لا."""
+    good = []
+    for c in citations if isinstance(citations, list) else []:
+        if not isinstance(c, dict):
+            rejected.append({"article_id": None, "reason": "استشهاد غير صالح البنية", "support": "invalid_citation"})
+            continue
+        v, why = verify_citation(c, allowed)
+        if not v:
+            rejected.append({"article_id": _cited_id(c), "reason": why, "support": "invalid_citation"})
+            continue
+        full = q1("SELECT text FROM articles WHERE id=?", (v["article_id"],))["text"]
+        if not quote_is_whole_ruling(v["quote"], full):
+            rejected.append({"article_id": v["article_id"], "support": "truncated_quote",
+                             "reason": "الاقتباس مقتطع من حكم أطول وقد يُسقط شرطه أو قيده"})
+            continue
+        level, reason = claim_support(text, v["quote"], domain)
+        if level != "supported":
+            # ما بين القوسين ألفاظ من النص المرفوض نفسه، فلا تُحفظ
+            rejected.append({"article_id": v["article_id"], "reason": re.sub(r" \([^)]*\)", "", reason), "support": level})
+            continue
+        good.append(v)
+    return good
+
+
+def _verify_unattributed(items, allowed: dict, rejected: list, domain: str | None) -> list[dict]:
+    """نصوص لا تحدد صاحب الحق: لا يُفحص فيها الطرف، ويُفحص كل ما عداه كما في _verify_claims."""
+    out = []
+    for it in items if isinstance(items, list) else []:
+        if not isinstance(it, dict):
+            continue
+        text = str(it.get("text", ""))
+        if good := _supported_citations(text, it.get("citations"), allowed, rejected, domain):
+            out.append({"text": text, "citations": good})
+    return out
+
+
 def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: str | None) -> list[dict]:
     """كل حق أو التزام يجب أن: يحمل استشهاداً صالحاً، يدعم الاقتباسُ مضمونه، ويذكر الاقتباس الطرفَ نفسه
     ونوع الحكم نفسه صراحة. سجل الرفض لا يحفظ نص الادعاء (قد يحوي وقائع المستخدم)."""
@@ -334,24 +389,11 @@ def _verify_claims(claims: list[dict], allowed: dict, rejected: list, domain: st
     parties = ROLES.get(domain or "", {})
     for it in claims or []:
         text, party, kind = str(it.get("text", "")), it.get("party"), it.get("kind")
-        if party not in parties or kind not in ("right", "obligation"):
+        if not isinstance(party, str) or party not in parties or kind not in ("right", "obligation"):
             rejected.append({"article_id": None, "reason": "طرف أو نوع حكم غير معروف", "support": "invalid_party"})
             continue
         good = []
-        for c in it.get("citations", []):
-            v, why = verify_citation(c, allowed)
-            if not v:
-                rejected.append({"article_id": c.get("article_id"), "reason": why, "support": "invalid_citation"})
-                continue
-            full = q1("SELECT text FROM articles WHERE id=?", (v["article_id"],))["text"]
-            if not quote_is_whole_ruling(v["quote"], full):
-                rejected.append({"article_id": v["article_id"], "support": "truncated_quote",
-                                 "reason": "الاقتباس مقتطع من حكم أطول وقد يُسقط شرطه أو قيده"})
-                continue
-            level, reason = claim_support(text, v["quote"], domain)
-            if level != "supported":
-                rejected.append({"article_id": v["article_id"], "reason": reason, "support": level})
-                continue
+        for v in _supported_citations(text, it.get("citations"), allowed, rejected, domain):
             if (party, kind) not in attributions(v["quote"], domain):
                 rejected.append({"article_id": v["article_id"], "support": "party_mismatch",
                                  "reason": "النص المقتبس لا يذكر صراحة أن هذا " + ("حق" if kind == "right" else "التزام") + " لـ" + parties[party]["label"]})
@@ -460,7 +502,6 @@ def run_analysis(case: dict, user: dict) -> dict:
     consent_notice = None
     if getattr(provider, "external", False) and not case.get("external_ai_consent"):
         # لا نرسل وصف القضية أو الإجابات لمزود خارجي دون موافقة صريحة مستقلة على هذه القضية
-        from .llm import ExtractiveProvider
         provider = ExtractiveProvider()
         consent_notice = ("لم توافق على إرسال بيانات هذه القضية إلى مزود الذكاء الاصطناعي الخارجي، "
                           "لذلك أُجري التحليل داخل المنصة بالطريقة الاستخراجية فقط.")
@@ -473,7 +514,6 @@ def run_analysis(case: dict, user: dict) -> dict:
     if getattr(provider, "external", False):
         quota = external_quota_exceeded(user["id"])
         if quota:
-            from .llm import ExtractiveProvider
             log_llm_usage(user["id"], provider, "blocked_quota", None, {})
             provider = ExtractiveProvider()
             result["model"] = provider.name
@@ -492,11 +532,10 @@ def run_analysis(case: dict, user: dict) -> dict:
     import time as _time
     t0 = _time.monotonic()
     try:
-        gen = provider.generate(bundle)
+        gen = _check_shape(provider.generate(bundle))
         if getattr(provider, "external", False):
             log_llm_usage(user["id"], provider, "ok", int((_time.monotonic() - t0) * 1000), getattr(provider, "last_usage", {}))
     except Exception as exc:  # noqa: BLE001
-        from .llm import ExtractiveProvider, classify_failure
         if getattr(provider, "external", False):
             log_llm_usage(user["id"], provider, classify_failure(exc), int((_time.monotonic() - t0) * 1000), getattr(provider, "last_usage", {}))
         provider = ExtractiveProvider()
@@ -505,6 +544,8 @@ def run_analysis(case: dict, user: dict) -> dict:
         result["fallback_notice"] = ("تعذر الوصول إلى مزود التحليل المتقدم، فأُجري التحليل بالطريقة الاستخراجية داخل المنصة. "
                                      "المخرجات هنا مقتطفات من النصوص وليست تحليلاً من نموذج لغوي.")
     allowed = {r["id"]: r for r in retrieved}
+    # ملاحظة الصلة يكتبها المزود الداخلي وحده. نوع المزود هو الدليل، لا اسمه ولا ما يصف به شرحه
+    internal = type(provider) is ExtractiveProvider
 
     legal_texts, pending_expl = [], []
     for lt in gen.get("legal_texts", []):
@@ -514,7 +555,7 @@ def run_analysis(case: dict, user: dict) -> dict:
             expl = str(lt.get("explanation", ""))
             note = "ملاحظة صلة آلية بالمصطلحات — ليست تفسيراً قانونياً"
             status = "relevance"
-            if gen.get("explanation_kind") != "relevance" and expl:
+            if expl and not internal:
                 # شرح النموذج الحر لا يُعرض قبل مراجعة بشرية: يُحجب هنا ويُرسل إلى قائمة مراجعة الشروح
                 level, reason = explanation_contradiction(expl, full, domain)
                 if level == "unsupported":
@@ -527,14 +568,10 @@ def run_analysis(case: dict, user: dict) -> dict:
             v.update({"full_text": full, "explanation": expl, "explanation_note": note, "explanation_status": status})
             legal_texts.append(v)
         else:
-            rejected.append({"article_id": lt.get("article_id"), "reason": why, "support": "invalid_citation"})
+            rejected.append({"article_id": _cited_id(lt), "reason": why, "support": "invalid_citation"})
     raw_claims = list(gen.get("claims", [])) + _legacy_claims(gen.get("positions"), role, domain, rejected)
     claims = _verify_claims(raw_claims, allowed, rejected, domain)
-    unattributed = []
-    for it in gen.get("unattributed", []):
-        cs = [v for c in it.get("citations", []) for v, _ in [verify_citation(c, allowed)] if v]
-        if cs:
-            unattributed.append({"text": str(it.get("text", "")), "citations": cs})
+    unattributed = _verify_unattributed(gen.get("unattributed"), allowed, rejected, domain)
     other = counter_role(domain, role)
     pick = lambda party, kind: [c for c in claims if party and c["party"] == party and c["kind"] == kind]
     positions = {"user_rights": pick(role, "right"), "user_obligations": pick(role, "obligation"),

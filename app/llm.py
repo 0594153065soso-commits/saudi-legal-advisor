@@ -131,7 +131,6 @@ class ExtractiveProvider:
             "claims": claims[:16],
             "unattributed": unattributed[:6],
             "model": self.name,
-            "explanation_kind": "relevance",  # ملاحظة صلة بالمصطلحات، لا تفسير قانوني
         }
 
 
