@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from . import amended, arabic, article_guide, competence, library, newer, plain_speech
+from . import amended, arabic, article_guide, competence, library, newer, plain_speech, status_proof
 from .auto_approval import AUTO_LABEL, WARNED_KINDS, label as approval_label
 from .config import settings
 from .db import q, q1, rows, tx
@@ -212,13 +212,14 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
     if not row:
         return None, "المادة غير موجودة"
     eligible = q1(f"""SELECT 1 FROM articles a JOIN documents d ON d.id=a.document_id LEFT JOIN sources s ON s.id=d.source_id
-                      WHERE a.id=? AND {library.eligibility_clause()}""", (aid,))
+                      WHERE a.id=? AND {library.answer_clause()}""", (aid,))
     if not eligible:
         return None, "الوثيقة غير مؤهلة للاستشهاد (مصدر غير نشط أو حالة نظامية غير موثقة أو موقوفة)"
     if row["review_status"] != "approved" or row["version_id"] != row["current_version_id"] or not row["is_enabled"]:
         return None, "الوثيقة غير معتمدة أو ليست الإصدار الحالي"
     if row["legal_status"] in ("draft", "repealed", "expired") or row["doc_type"] == "draft":
         return None, "لا يُستشهد بمشروع أو نص ملغى على أنه نافذ"
+    row = status_proof.settle(dict(row))
     quote = cit.get("quote")
     quote = quote.strip() if isinstance(quote, str) else ""
     if not arabic.normalize(quote).strip() or arabic.normalize(quote) not in arabic.normalize(row["text"]):
@@ -230,7 +231,7 @@ def verify_citation(cit: dict, allowed: dict[int, dict]) -> tuple[dict | None, s
         "legal_status_ar": library.LEGAL_STATUS[row["legal_status"]], "last_verified_at": row["last_verified_at"],
         "last_internal_review_at": row["last_internal_review_at"], "source_name": row["source_name"],
         "is_demo": bool(row["is_demo"]), "approval_mode": row["approval_mode"],
-        "approval_label": approval_label(row["approval_mode"]),
+        "approval_label": approval_label(row["approval_mode"]), "status_proof": row.get("status_proof"),
         "newer": newer.of(row["official_url"], row["label"], row["text"]),
     }, None
 
@@ -450,14 +451,27 @@ def _varied(found: list[dict], limit: int = 8, per_document: int = 3) -> list[di
     return [r for r in found if r in keep]
 
 
-def retrieve(query_text: str, domains: list[str], org_id: int | None = None) -> list[dict]:
-    """المواد التي يُبنى عليها الجواب: بحث، ثم نطاق الوثيقة، ثم حد أدنى للدرجة، ثم صلة موضوعية."""
+def retrieve(query_text: str, domains: list[str], org_id: int | None = None, answers: bool = True) -> list[dict]:
+    """المواد التي يُبنى عليها الجواب: بحث، ثم نطاق الوثيقة، ثم حد أدنى للدرجة، ثم صلة موضوعية. لا يدخلها إلا ما ثبتت حالته."""
     query_text, topics, closeness = read_question(query_text)
     if closeness is None:
         return []
-    found = library.search_articles(query_text, limit=40, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics, closeness=closeness)
+    found = library.search_articles(query_text, limit=40, org_id=org_id, domains_boost=domains, domains_only=domains[:2] or None, topics=topics, closeness=closeness, answers=answers)
     found = _varied([r for r in found if in_scope(query_text, r["title"])])
     return [r for r in found if r["score"] >= settings.min_retrieval_score and r["label"] != "الديباجة" and topically_relevant(query_text, r, topics)]
+
+
+HELD_NOTICE = ("أقرب نص رسمي وجدناه لسؤالك من وثيقة لم نتحقق من أنها السارية الآن، فلم نبن عليه جواباً. "
+               "يمكنك قراءته أدناه، وتأكد من حالته لدى الجهة التي أصدرته قبل أن تستند إليه.")
+
+
+def held_sources(query_text: str, domains: list[str], org_id: int | None = None) -> list[dict]:
+    """نصوص حُجبت عن الجواب لأن حالتها غير مثبتة، حين تكون هي الأقرب إلى السؤال: يُدل عليها السائل ولا تُخفى عنه."""
+    found = retrieve(query_text, domains, org_id, answers=False)[:5]
+    if not found or not is_unsettled(found[0]):
+        return []
+    return [{"document_id": r["document_id"], "article_id": r["id"], "title": r["title"], "label": r["label"], "official_url": r["official_url"]}
+            for r in found if is_unsettled(r)][:3]
 
 
 def search_page(text: str, limit: int = 10, org_id: int | None = None, **filters) -> list[dict]:
@@ -520,6 +534,8 @@ def run_analysis(case: dict, user: dict) -> dict:
             result["quota_notice"] = quota
     if consent_notice:
         result["external_ai_notice"] = consent_notice
+    if held := held_sources(query_text, domains, user.get("org_id")):
+        result["held_sources"], result["held_notice"] = held, HELD_NOTICE
 
     if not retrieved:
         result.update(_insufficient(case, domains, facts))

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import adoption, amended, analysis, library, newer
+from .. import adoption, amended, analysis, library, newer, status_proof
 from ..config import TERMS_VERSION, settings
 from ..llm import external_ai_info
 from ..db import q, q1, rows
@@ -77,7 +77,7 @@ def search(q_: str = Query("", alias="q"), domain: str | None = None, doc_type: 
 def _slim(r: dict) -> dict:
     return {k: r[k] for k in ("id", "document_id", "version_id", "version_no", "article_no", "label", "text", "title", "issuer",
                               "doc_type", "legal_status", "official_url", "last_verified_at", "is_demo", "domain_code", "score")} | {
-        "approval_mode": r.get("approval_mode", "human"),
+        "approval_mode": r.get("approval_mode", "human"), "status_proof": r.get("status_proof"),
         "legal_status_ar": library.LEGAL_STATUS.get(r["legal_status"]), "doc_type_ar": library.DOC_TYPES.get(r["doc_type"]),
         "match_reasons": r.get("match_reasons", []), "newer": newer.of(r["official_url"], r["label"], r["text"])}
 
@@ -95,7 +95,9 @@ def list_documents(domain: str | None = None, doc_type: str | None = None, user=
         sql += " AND d.doc_type=?"
         params.append(doc_type)
     out = rows(q(sql + " ORDER BY d.title", params))
+    proven = status_proof.proven()
     for d in out:
+        status_proof.settle(d, proven, "id")
         d["legal_status_ar"] = library.LEGAL_STATUS[d["legal_status"]]
         d["doc_type_ar"] = library.DOC_TYPES.get(d["doc_type"], d["doc_type"])
     return out
@@ -123,6 +125,9 @@ def get_document(doc_id: int, version_id: int | None = None, user=Depends(option
             raise HTTPException(404, "الإصدار غير متاح")
     if not staff:
         d["versions"] = [v for v in d["versions"] if v["review_status"] in ("approved", "superseded")]
+    if d["shown_version_id"] == d["current_version_id"]:
+        status_proof.settle(d, key="id")
+        d["legal_status_ar"] = library.LEGAL_STATUS.get(d["legal_status"], d["legal_status"])
     d["amended"] = amended.of_version(d["shown_version_id"])
     d["adopted"] = adoption.of_version(d["shown_version_id"])
     d |= newer.of_document(d["official_url"], d["articles"]) if d["shown_version_id"] == d["current_version_id"] else {"newer": {}, "newer_added": [], "newer_document": None}

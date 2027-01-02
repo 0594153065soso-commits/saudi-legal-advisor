@@ -48,10 +48,8 @@ def test_whole_analysis_on_unsettled_documents_says_so(client, user):
 
     try:
         res = analyze("auto_consolidated", "unverified")
-        assert res["status"] == "answered" and res["parties"]["user_rights"], "الوثيقة تبقى ظاهرة مع التنبيه"
-        assert res["sole_unsettled_basis"] and res["assessment"]["code"] == "unsettled_law"
-        assert "غير محسومة" in res["unverified_status_notice"] and "لا نثبت بها وحدها" in res["summary"]
-        assert all("لا يثبت وحده" in r["support_ar"] for r in res["parties"]["user_rights"])
+        assert res["status"] == "insufficient_sources" and not res["legal_texts"], "لا جواب على نص لم تثبت حالته"
+        assert res["held_sources"] and "لم نتحقق" in res["held_notice"], "يُدل عليه السائل ولا يُخفى"
         res = analyze("auto_official", "in_force")
         assert "sole_unsettled_basis" not in res and res["assessment"]["code"] != "unsettled_law"
     finally:

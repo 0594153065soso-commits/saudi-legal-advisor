@@ -271,11 +271,12 @@ def test_no_route_without_its_legal_basis(laws):
     assert not any("بدأت إجراءات التنفيذ الجبري" in p["text"] for p in r["points"])
 
 
-def test_unsettled_law_is_shown_with_a_warning(laws):
+def test_point_falls_when_its_law_is_unsettled(laws):
+    """ما لم تثبت حالته لا يقوم عليه قول في المسار (تفويض المالك 2027-01-02)."""
     with db.tx() as c:
         c.execute("UPDATE documents SET legal_status='unverified' WHERE id=?", (laws[route.ENF_REG][0],))
-    ref = next(p for p in decide("cheque", "recent", "company")["points"] if "أخطرها" in p["text"])["refs"][0]
-    assert "غير" in ref["warning"] or "لم" in ref["warning"]
+    got = decide("cheque", "recent", "company")
+    assert not any("أخطرها" in p["text"] for p in got["points"]) and any("سقطت معلومة" in g for g in got["gaps"])
 
 
 def test_old_paper_note_exception_ends(laws, on):

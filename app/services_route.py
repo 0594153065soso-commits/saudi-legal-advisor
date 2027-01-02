@@ -9,7 +9,7 @@ import json
 import re
 from datetime import date
 
-from . import arabic, library, services_guide
+from . import arabic, library, services_guide, status_proof
 from .db import q, q1
 
 UNKNOWN = {"code": "unknown", "label": "لا أعرف"}
@@ -167,11 +167,12 @@ def resolve(key: str) -> dict | None:
         return b and {"title": b["source_title"], "label": "البند خامساً", "quote": b["text"], "url": b["source_url"], "warning": None}
     title, no, phrase = REFS[key]
     want = arabic.normalize(phrase)
-    a = q1("""SELECT a.id, a.document_id, a.label, a.text, d.title, d.legal_status, d.official_url FROM documents d JOIN articles a ON a.version_id=d.current_version_id
+    a = q1(f"""SELECT a.id, a.document_id, a.label, a.text, d.title, d.legal_status, d.official_url FROM documents d JOIN articles a ON a.version_id=d.current_version_id
               WHERE d.title=? AND a.article_no=? AND d.is_enabled=1 AND d.org_id IS NULL AND d.is_demo=0
-                AND d.legal_status IN ('in_force','amended','unverified') ORDER BY d.id DESC""", (title, no))
+                AND d.legal_status IN ('in_force','amended','unverified') {status_proof.answer_clause()} ORDER BY d.id DESC""", (title, no))
     if not a or want not in arabic.normalize(a["text"]):
         return None
+    a = status_proof.settle(dict(a))
     quote = next((ln.strip() for ln in a["text"].splitlines() if want in arabic.normalize(ln)), a["text"])
     return {"title": a["title"], "label": a["label"], "quote": quote, "document_id": a["document_id"], "article_id": a["id"], "url": a["official_url"],
             "warning": None if a["legal_status"] == "in_force" else f"حالة النفاذ في مكتبتنا: {library.LEGAL_STATUS[a['legal_status']]}"}

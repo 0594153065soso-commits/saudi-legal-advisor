@@ -26,7 +26,7 @@ import re
 import secrets
 import unicodedata
 
-from . import arabic, library, readings
+from . import arabic, library, readings, status_proof
 from .config import settings
 from .db import q1, tx
 from .security import audit
@@ -64,7 +64,7 @@ WARNED_KINDS = {"auto_gazette": ("gazette",), "auto_consolidated": ("regulator",
 
 
 def label(mode: str) -> str:
-    return {"auto_official": AUTO_LABEL, "auto_gazette": GAZETTE_LABEL, "auto_consolidated": CONSOLIDATED_LABEL, "auto_ocr": OCR_LABEL}.get(mode, "اعتمده مراجع بشري")
+    return {"auto_official": AUTO_LABEL, "auto_gazette": GAZETTE_LABEL, "auto_consolidated": CONSOLIDATED_LABEL, "auto_ocr": OCR_LABEL, status_proof.MODE: status_proof.LABEL}.get(mode, "اعتمده مراجع بشري")
 
 
 def enabled() -> bool:
