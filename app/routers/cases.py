@@ -5,7 +5,7 @@ import jwt
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-from .. import __version__, analysis, arabic
+from .. import __version__, analysis, arabic, library
 from .. import files as filesvc
 from ..config import settings
 from ..db import q, q1, rows, tx
@@ -284,10 +284,18 @@ def _own_analysis(aid: int, user: dict) -> dict:
     return dict(a)
 
 
+def _outdated(result: dict) -> str | None:
+    """تقرير محفوظ استشهد بوثيقة لم تعد تصلح سنداً: يبقى كما حُفظ، ويُنبه إلى ذلك كلما عُرض."""
+    gone = library.not_settled_now([t["article_id"] for t in result.get("legal_texts") or [] if t.get("article_id")])
+    return gone and ("هذا التقرير محفوظ ويستند إلى ما لم نتحقق من أنه ساري اليوم: " + "، ".join(gone) + ". أعد التحليل قبل الاعتماد عليه.") or None
+
+
 @router.get("/analyses/{aid}")
 def get_analysis(aid: int, user=Depends(current_user)):
     a = _own_analysis(aid, user)
     result = merge_reviewed_explanations(a["id"], json.loads(a["result_json"]))
+    if notice := _outdated(result):
+        result["outdated_notice"] = notice
     case = dict(q1("SELECT * FROM cases WHERE id=?", (a["case_id"],)))
     dom = (analysis.case_domains(case) or [None])[0]
     current = role_label(dom, analysis.case_role(case))
@@ -334,7 +342,10 @@ def report_citation(aid: int, body: CitationReportIn, user=Depends(current_user)
 @router.post("/analyses/{aid}/share")
 def share(aid: int, user=Depends(current_user)):
     """رابط مشاركة آمن للقراءة فقط وينتهي بعد 7 أيام."""
-    version = _own_analysis(aid, user)["share_version"]
+    a = _own_analysis(aid, user)
+    version = a["share_version"]
+    if _outdated(json.loads(a["result_json"])):
+        raise HTTPException(409, "يستند هذا التقرير إلى وثيقة لم نتحقق من أنها سارية اليوم. أعد التحليل ثم شارك التقرير الجديد.")
     tok = jwt.encode({"aid": aid, "sv": version, "typ": "share", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, settings.jwt_secret, algorithm="HS256")
     audit(user["id"], "analysis.share", f"analysis:{aid}")
     return {"token": tok, "expires_in_days": 7}
@@ -352,7 +363,7 @@ def revoke_share(aid: int, user=Depends(current_user)):
 
 # ما يظهر في الرابط المشترك: نصوص المكتبة وما بُني عليها وحدها. كل ما قد يحمل كلام المستخدم أو مستنداته يبقى خارجها.
 _SHARED_KEYS = ("status", "domains", "classification", "legal_texts", "options", "disclaimer", "demo_data_used",
-                "auto_approval_notice", "unverified_status_notice", "newer_notice", "sole_unsettled_basis", "fallback_notice", "prediction_notice")
+                "auto_approval_notice", "unverified_status_notice", "held_sources", "held_notice", "newer_notice", "sole_unsettled_basis", "fallback_notice", "prediction_notice")
 
 
 @router.get("/shared/{token}")
@@ -368,6 +379,8 @@ def shared(token: str):
         raise HTTPException(404, "الرابط غير صالح أو منتهي")
     full = merge_reviewed_explanations(data["aid"], json.loads(a["result_json"]))
     res = {k: full[k] for k in _SHARED_KEYS if k in full}
+    if notice := _outdated(full):
+        res["outdated_notice"] = notice
     # حقوق كل طرف كما في النصوص، دون بيان أيهم صاحب التقرير ولا تقييم موقفه. ترتيب التقرير يبدأ بطرف صاحبه، فيُرتب هنا ترتيباً ثابتاً
     parties = full.get("parties") or {}
     res["parties"] = {"groups": [{k: v for k, v in g.items() if k != "is_user"} for g in sorted(parties.get("groups") or [], key=lambda g: g["party"])

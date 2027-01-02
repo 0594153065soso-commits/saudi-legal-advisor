@@ -2,7 +2,7 @@
 import pytest
 
 from app import analysis, boe, newer
-from app.db import q1
+from app.db import q1, tx
 from tests.test_adoption import collect
 from tests.test_boe import item
 
@@ -19,7 +19,10 @@ def entry(**change):
 
 @pytest.fixture(scope="module")
 def doc(client):
-    return collect(LAW, URL, [item("المادة الأولى", "يسري هذا النظام على المناطيد الفيروزية."), item("المادة الثانية", OLD)])
+    doc_id = collect(LAW, URL, [item("المادة الأولى", "يسري هذا النظام على المناطيد الفيروزية."), item("المادة الثانية", OLD)])
+    with tx() as c:
+        c.execute("UPDATE documents SET legal_status='in_force' WHERE id=?", (doc_id,))  # لا يُستشهد إلا بما ثبتت حالته
+    return doc_id
 
 
 @pytest.fixture

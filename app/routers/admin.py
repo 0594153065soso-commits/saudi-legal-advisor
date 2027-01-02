@@ -421,7 +421,6 @@ def llm_usage(days: int = 30, user=Depends(require("audit.read"))):
 @router.get("/library-status")
 def library_status(user=Depends(require("content.edit"))):
     """أرقام فعلية من قاعدة البيانات عن المكتبة، لكل مجال. لا تقديرات."""
-    from ..library import eligibility_clause
     out = []
     for d in rows(q("SELECT code, name_ar FROM domains WHERE parent_id IS NULL ORDER BY id")):
         c = d["code"]
@@ -436,7 +435,7 @@ def library_status(user=Depends(require("content.edit"))):
             "status_verified": n("SELECT COUNT(*) n FROM documents WHERE domain_code=? AND status_verified_at IS NOT NULL"),
             "with_original_file": n("SELECT COUNT(DISTINCT v.document_id) n FROM document_versions v JOIN documents d ON d.id=v.document_id WHERE d.domain_code=? AND v.original_sha256 IS NOT NULL"),
             "eligible_strict": q1(f"""SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id
-                                     WHERE d.domain_code=? AND d.current_version_id IS NOT NULL AND {eligibility_clause(strict=True)}""", (c,))["n"],
+                                     WHERE d.domain_code=? AND d.current_version_id IS NOT NULL AND {library.answer_clause(strict=True)}""", (c,))["n"],
         })
     totals = {k: sum(x[k] for x in out) for k in out[0] if k not in ("domain", "name_ar")} if out else {}
     totals["sources"] = q1("SELECT COUNT(*) n FROM sources")["n"]
@@ -518,6 +517,7 @@ def readiness(user=Depends(require("audit.read"))):
         "env": settings.env, "strict_sources": settings.strict_sources, "launch_blockers": launch_blockers(),
         "demo_documents_present": q1("SELECT COUNT(*) n FROM documents WHERE is_demo=1 AND is_enabled=1")["n"],
         "eligible_documents": q1(f"SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.current_version_id IS NOT NULL AND {library.eligibility_clause()}")["n"],
+        "answer_documents": q1(f"SELECT COUNT(*) n FROM documents d LEFT JOIN sources s ON s.id=d.source_id WHERE d.current_version_id IS NOT NULL AND {library.answer_clause()}")["n"],
         "active_sources": q1("SELECT COUNT(*) n FROM sources WHERE status='active'")["n"],
         "llm_provider": settings.llm_provider, "llm_model": settings.anthropic_model if settings.llm_provider == "anthropic" else None,
         "llm_model_check": check_model_ready() if settings.llm_provider == "anthropic" else {"ok": None, "detail": "المزود الاستخراجي لا يحتاج نموذجاً"},

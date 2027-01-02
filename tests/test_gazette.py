@@ -101,8 +101,8 @@ def test_robots_read_once_per_site():
     assert len(f.calls) == 1
 
 
-def test_owner_approved_gazette_text_is_used_with_warning(client, monkeypatch):
-    """قرار المالك D14: النص المذكور في القائمة المغلقة يُستخدم، بحالة غير متحقق منها وتنبيه ظاهر."""
+def test_owner_approved_gazette_text_is_searchable_but_not_cited(client, monkeypatch):
+    """النص المذكور في القائمة المغلقة يبقى في البحث بتنبيه ظاهر، ولا يُستشهد به حتى تثبت حالته (تفويض المالك 2027-01-02)."""
     monkeypatch.setattr(collector.reg, "GAZETTE_WITH_WARNING", {f"https://www.uqn.gov.sa/details?p={n}" for n in (990010, 990012, 990013)})
     past, last = dt.date(2024, 1, 1), "يعمل بهذا النظام بعد (تسعين) يوماً من تاريخ نشره."
     res, d = run("نظام اصطناعي للجريدة 10", 990010, last, past)
@@ -113,7 +113,7 @@ def test_owner_approved_gazette_text_is_used_with_warning(client, monkeypatch):
         assert ok()
         a = q1("SELECT id, text FROM articles WHERE version_id=? AND article_no=2", (res["version_id"],))
         cit, err = analysis.verify_citation({"article_id": a["id"], "quote": a["text"][-40:]}, {a["id"]: {}})
-        assert err is None and cit["approval_label"] == auto_approval.GAZETTE_LABEL
+        assert cit is None and "غير مؤهلة" in err
         # نص خارج القائمة، ونص لم يبدأ العمل به: يبقيان قيد المراجعة
         assert not run("نظام اصطناعي للجريدة 11", 990011, last, past)[0]["auto_approved"]
         assert not run("نظام اصطناعي للجريدة 12", 990012, last, dt.date.today())[0]["auto_approved"]

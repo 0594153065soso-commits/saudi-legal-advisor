@@ -144,7 +144,7 @@ def flag_clauses(text: str, org_id: int | None = None) -> list[dict]:
     for para in [p for p in re.split(r"\n+", text) if p.strip()]:
         for rx, title, reason in CLAUSE_FLAGS:
             if re.search(rx, para):
-                rel = library.search_articles(para, limit=2, org_id=org_id)
+                rel = library.search_articles(para, limit=2, org_id=org_id, answers=True)
                 flags.append({
                     "clause": para.strip()[:400], "title": title, "reason": reason,
                     "related": [{"article_id": r["id"], "document_id": r["document_id"], "title": r["title"], "label": r["label"],

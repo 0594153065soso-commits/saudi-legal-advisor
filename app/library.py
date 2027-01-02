@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from typing import NamedTuple
 
-from . import article_guide, arabic, competence, legal_registry, meaning, understand
+from . import article_guide, arabic, competence, legal_registry, meaning, status_proof, understand
 from .config import settings
 from .db import q, q1, rows, tx
 
@@ -395,7 +395,7 @@ _INDEX = SemanticIndex()
 
 
 def eligibility_clause(strict: bool | None = None) -> str:
-    """شرط أهلية الوثيقة للاستخدام في الإجابات. مصدر واحد للحقيقة يستخدمه البحث والتحقق من الاستشهاد.
+    """شرط أهلية الوثيقة للعرض في البحث. الإجابات تشترط فوقه حالة مثبتة: answer_clause.
     يتطلب جدولي d (documents) و s (sources، بربط LEFT JOIN)."""
     base = ("d.is_enabled=1 AND d.country='SA' AND d.doc_type!='draft' "
             "AND d.legal_status NOT IN ('draft','repealed','expired') AND d.superseded_by_document_id IS NULL "
@@ -408,12 +408,24 @@ def eligibility_clause(strict: bool | None = None) -> str:
         base += (" AND (d.org_id IS NOT NULL OR (d.is_demo=0 AND (s.status='active' OR (d.approval_mode IN ('auto_official','auto_gazette','auto_consolidated','auto_ocr') AND s.status='needs_review'))"
                  " AND d.official_url IS NOT NULL"
                  " AND ((d.legal_status IN ('in_force','amended') AND d.status_verified_at IS NOT NULL)"
-                 # قرار المالك D14: نصوص أم القرى المحددة تُستخدم مع تنبيه ظاهر رغم أن حالتها الحالية غير متحقق منها
+                 # نصوص رسمية لم تُحسم حالتها: للبحث بتنبيه ظاهر، ولا تدخل الإجابات إلا بإثبات (answer_clause)
                  " OR (d.approval_mode IN ('auto_gazette','auto_consolidated','auto_ocr') AND d.legal_status='unverified'))))")
     return base
 
 
-def _eligible_filter(include_unapproved: bool, org_id: int | None, include_drafts: bool) -> tuple[str, list]:
+def answer_clause(strict: bool | None = None) -> str:
+    """شرط دخول الوثيقة في الإجابات والاستشهاد: أهليتها للبحث، وحالة نفاذ مثبتة (app/status_proof.py)."""
+    return eligibility_clause(strict) + status_proof.answer_clause()
+
+
+def not_settled_now(article_ids: list[int]) -> list[str]:
+    """أسماء الوثائق التي لم تعد تصلح سنداً لجواب من بين مواد استُشهد بها سابقاً: لم تُثبت حالتها، أو انتهت، أو أُلغيت."""
+    ids = ",".join(str(int(i)) for i in article_ids)
+    return [r["title"] for r in q(f"""SELECT DISTINCT d.title FROM articles a JOIN document_versions v ON v.id=a.version_id JOIN documents d ON d.id=v.document_id
+                                      LEFT JOIN sources s ON s.id=d.source_id WHERE a.id IN ({ids}) AND COALESCE(({answer_clause()}), 0)=0""")]
+
+
+def _eligible_filter(include_unapproved: bool, org_id: int | None, include_drafts: bool, answers: bool = False) -> tuple[str, list]:
     where = ["d.is_enabled=1", "d.country='SA'"]
     params: list = []
     if not include_unapproved:
@@ -421,7 +433,7 @@ def _eligible_filter(include_unapproved: bool, org_id: int | None, include_draft
     else:
         where.append("v.id = (SELECT MAX(id) FROM document_versions WHERE document_id=d.id)")
     if not include_drafts:
-        where.append(eligibility_clause())
+        where.append(answer_clause() if answers else eligibility_clause())
     if org_id:
         where.append("(d.org_id IS NULL OR d.org_id=?)")
         params.append(org_id)
@@ -511,8 +523,9 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
                     status: str | None = None, org_id: int | None = None, include_unapproved: bool = False,
                     include_drafts: bool = False, domains_boost: list[str] | None = None,
                     domains_only: list[str] | None = None, topics: list | None = None,
-                    closeness: dict[int, float] | None = None) -> list[dict]:
-    """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ."""
+                    closeness: dict[int, float] | None = None, answers: bool = False) -> list[dict]:
+    """بحث هجين: نصي (FTS5/BM25) + دلالي، مع فلاتر الدولة والنوع والحالة، وإعادة ترتيب حسب الجودة والنفاذ.
+    answers: لما يُبنى عليه جواب، فلا يدخل إلا ما ثبتت حالته."""
     toks = list(dict.fromkeys(arabic.tokens(query, expand=True)))
     laws: dict[str, float] = {}
     for t in topics or []:
@@ -527,7 +540,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
     toks = list(dict.fromkeys([arabic.light_stem(arabic.normalize(w)) for t in topics for w in t.terms] + toks))
     if not toks:
         return []
-    where, params = _eligible_filter(include_unapproved, org_id, include_drafts)
+    where, params = _eligible_filter(include_unapproved, org_id, include_drafts, answers)
+    proven = status_proof.proven()
     if domain:
         where += " AND d.domain_code=?"
         params.append(domain)
@@ -539,7 +553,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
         where += " AND d.doc_type=?"
         params.append(doc_type)
     if status:
-        where += " AND d.legal_status=?"
+        ids = ",".join(map(str, proven))
+        where += f" AND CASE WHEN d.id IN ({ids}) THEN 'in_force' ELSE d.legal_status END=?"
         params.append(status)
     docs = rows(q(f"""SELECT d.id AS document_id, v.id AS version_id, d.title, d.issuer, d.doc_type,
                              d.legal_status, d.official_url, d.last_verified_at, d.is_demo, d.domain_code, d.uid, d.approval_mode, v.version_no,
@@ -547,6 +562,8 @@ def search_articles(query: str, *, limit: int = 8, domain: str | None = None, do
                       FROM documents d JOIN document_versions v ON v.document_id=d.id
                       LEFT JOIN sources s ON s.id=d.source_id
                       WHERE {where}""", params))
+    for d in docs:
+        status_proof.settle(d, proven)
     held = _INDEX.articles([d["version_id"] for d in docs])
     eligible = {a.id: (a, d) for d in docs for a in held[d["version_id"]]}
     if not eligible:
