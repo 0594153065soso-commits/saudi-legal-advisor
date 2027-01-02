@@ -13,7 +13,7 @@ KINDS = ("auto_gazette", "auto_consolidated", "auto_ocr", "human")
 
 
 @pytest.fixture()
-def docs():
+def docs(client):
     """يجعل وثائق المكتبة العامة كلها بحالة واحدة، ثم يعيدها كما كانت."""
     cols = ("approval_mode", "legal_status", "is_demo", "official_url", "status_verified_at")
     before = rows(q(f"SELECT id, {', '.join(cols)} FROM documents"))
@@ -139,3 +139,26 @@ def test_every_shipped_proof_names_two_official_sources():
         assert url.startswith("https://") and e["second_url"].startswith("https://") and e["second_url"] != url
         assert e["quote"] and e["checked_on"] and e["authority"] and (e["text_sha256"] or e["original_sha256"])
         assert len(e["second_sha256"]) == 64
+
+
+def test_proof_ends_on_the_day_its_replacement_starts(docs, monkeypatch):
+    """لائحة حلت محلها لائحة يبدأ العمل بها في تاريخ منشور: تخرج من الإجابات في ذلك اليوم وحدها."""
+    docs("auto_gazette", "unverified")
+    doc = analysis.search_page("مكافأة نهاية الخدمة")[0]["document_id"]
+    prove(monkeypatch, doc, valid_until="2027-03-09")
+    monkeypatch.setattr(status_proof, "today", lambda: "2027-03-08")
+    assert doc in status_proof.proven()
+    monkeypatch.setattr(status_proof, "today", lambda: "2027-03-09")
+    assert doc not in status_proof.proven()
+
+
+def test_recorded_proofs_are_complete_and_independent():
+    """كل إثبات برابطين رسميين من جهتين مختلفتين، وبصمتين، وتاريخ، ومن غير تكرار."""
+    from urllib.parse import urlsplit
+    data = json.loads((status_proof.FILE).read_text("utf-8"))["documents"]
+    assert data and len({e["url"] for e in data}) == len(data)
+    for e in data:
+        hosts = [urlsplit(e[k]).hostname.removeprefix("www.") for k in ("url", "second_url")]
+        assert hosts[0] != hosts[1] and all(h.endswith((".gov.sa", "cma.org.sa")) for h in hosts), e["url"]
+        assert all(len(e[k]) == 64 for k in ("text_sha256", "second_sha256")), e["url"]
+        assert e["quote"] and e["authority"] and "2026-12-01" < e["checked_on"] < "2027-12-31"

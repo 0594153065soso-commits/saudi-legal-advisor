@@ -4,13 +4,20 @@
 ويُسجل رابطه وتاريخه وبصمته. الإثبات مربوط ببصمة النص أو الملف الذي قورن، فلا ينتقل إلى نص غيره.
 يُطبق وقت القراءة: لا يغيّر صفوف المكتبة، فلا يحتاج تحديث البرنامج إلى تعديل بياناتها."""
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .db import q
 
 MODE = "status_proven"
 LABEL = "نص الجهة الرسمية، وتحققنا من حالته من مصدر رسمي ثانٍ — لم يراجعه محامٍ"
-ENTRIES: dict[str, dict] = {e["url"]: e for e in json.loads((Path(__file__).parent / "adoptions" / "status.json").read_text("utf-8"))["documents"]}
+FILE = Path(__file__).parent / "adoptions" / "status.json"
+ENTRIES: dict[str, dict] = {e["url"]: e for e in json.loads(FILE.read_text("utf-8"))["documents"]}
+
+
+def today() -> str:
+    """التاريخ بتوقيت المملكة."""
+    return (datetime.now(timezone.utc) + timedelta(hours=3)).date().isoformat()
 
 
 def proven() -> dict[int, dict]:
@@ -21,6 +28,8 @@ def proven() -> dict[int, dict]:
     for r in q(f"""SELECT d.id, d.official_url, v.sha256, v.original_sha256 FROM documents d JOIN document_versions v ON v.id=d.current_version_id
                    WHERE d.org_id IS NULL AND d.legal_status='unverified' AND d.official_url IN ({','.join('?' * len(ENTRIES))})""", list(ENTRIES)):
         e = ENTRIES[r["official_url"]]
+        if e.get("valid_until") and today() >= e["valid_until"]:  # يوم يبدأ العمل بما حل محلها
+            continue
         if r["sha256"] == e["text_sha256"] or (e["original_sha256"] and r["original_sha256"] == e["original_sha256"]):
             out[r["id"]] = e
     return out
